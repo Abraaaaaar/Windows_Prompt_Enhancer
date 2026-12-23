@@ -1,0 +1,155 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "description": "Phase 0 benchmark dataset (24 prompts: 12 General + 12 Coding/Antigravity) plus guardrail edge cases."
+  },
+  "prompts": [
+    {
+      "id": "gen-01",
+      "mode": "general",
+      "category": "short_simple",
+      "max_expected_bloat_ratio": 4.5,
+      "draft": "fix grammar: me and him goes to the store yesterday to buy apple"
+    },
+    {
+      "id": "gen-02",
+      "mode": "general",
+      "category": "short_simple",
+      "max_expected_bloat_ratio": 5.0,
+      "draft": "email my manager that i have a fever and cant come in today"
+    },
+    {
+      "id": "gen-03",
+      "mode": "general",
+      "category": "short_simple",
+      "max_expected_bloat_ratio": 4.5,
+      "draft": "explain kubernetes pods like im 12"
+    },
+    {
+      "id": "gen-04",
+      "mode": "general",
+      "category": "summarization",
+      "draft": "summarize this meeting transcript into key decisions, open questions, and who owns what by next friday, keep it tight no fluff"
+    },
+    {
+      "id": "gen-05",
+      "mode": "general",
+      "category": "comparison",
+      "draft": "compare postgres vs sqlite vs duckdb for a small local desktop analytics app with maybe 500k rows and occasional full text search"
+    },
+    {
+      "id": "gen-06",
+      "mode": "general",
+      "category": "brainstorming",
+      "draft": "give me 8 realistic side project ideas for a solo dev who knows python and typescript, stuff people actually pay 10 bucks a month for not another todo app"
+    },
+    {
+      "id": "gen-07",
+      "mode": "general",
+      "category": "rewriting",
+      "draft": "make this sound more diplomatic and less passive aggressive: As I already said twice last week, the deadline was Tuesday and your team still hasn't sent the assets."
+    },
+    {
+      "id": "gen-08",
+      "mode": "general",
+      "category": "planning",
+      "draft": "plan a 4 day study schedule to learn rust ownership borrowing and lifetimes from scratch, i know python and c++ basics and have 2 hours per night"
+    },
+    {
+      "id": "gen-09",
+      "mode": "general",
+      "category": "decision_analysis",
+      "draft": "help me decide whether to rent a closer apartment for 400 more a month vs keeping my 45 minute commute each way, list hidden costs and questions i should calculate"
+    },
+    {
+      "id": "gen-10",
+      "mode": "general",
+      "category": "documentation",
+      "draft": "turn these rough notes into a clean onboarding checklist for a new junior developer joining our remote team: laptop setup, vpn, staging db access, first PR in week 1, buddy system"
+    },
+    {
+      "id": "gen-11",
+      "mode": "general",
+      "category": "research",
+      "draft": "what are the main pitfalls when migrating a small ecommerce site from stripe checkout to subscriptions with prorated upgrades and annual billing"
+    },
+    {
+      "id": "gen-12",
+      "mode": "general",
+      "category": "feedback",
+      "draft": "critique my pitch deck outline for a B2B invoice reconciliation tool, tell me where an investor would push back hardest and what numbers are missing"
+    },
+    {
+      "id": "code-01",
+      "mode": "coding",
+      "category": "bug_fix",
+      "draft": "python script crashes with unicodeencodeerror when writing scraped titles to csv on windows, fix it without changing the column order"
+    },
+    {
+      "id": "code-02",
+      "mode": "coding",
+      "category": "refactoring",
+      "draft": "refactor our 400 line FastAPI checkout handler into clean service and repository layers, keep existing HTTP status codes and response schemas identical"
+    },
+    {
+      "id": "code-03",
+      "mode": "coding",
+      "category": "frontend",
+      "draft": "react search input fires an api call on every keystroke and older responses overwrite newer ones, add 300ms debounce and abortcontroller cancellation"
+    },
+    {
+      "id": "code-04",
+      "mode": "coding",
+      "category": "database",
+      "draft": "postgres query joining orders and order_items takes 8 seconds for last 30 days by customer_id, help diagnose and suggest indexes without locking prod writes"
+    },
+    {
+      "id": "code-05",
+      "mode": "coding",
+      "category": "windows_systems",
+      "draft": "write a python helper using pywin32 to detect if the currently focused window is running as administrator while our app is non-elevated so we dont fail silently"
+    },
+    {
+      "id": "code-06",
+      "mode": "coding",
+      "category": "testing",
+      "draft": "write pytest unit tests for our jwt refresh token rotation endpoint covering expired tokens, reused revoked tokens, and concurrent refresh race conditions"
+    },
+    {
+      "id": "code-07",
+      "mode": "coding",
+      "category": "api_design",
+      "draft": "design a webhook delivery system with exponential backoff retries, hmac signature verification, and idempotency keys in node and postgres"
+    },
+    {
+      "id": "code-08",
+      "mode": "coding",
+      "category": "cli_tool",
+      "draft": "build a small cli in python that scans a repo for accidentally staged secrets before git commit and exits nonzero with file and line numbers without printing the secret value"
+    },
+    {
+      "id": "code-09",
+      "mode": "coding",
+      "category": "performance",
+      "draft": "our pandas etl job uses 14gb ram on a 2gb csv file, switch it to chunked processing or polars streaming so it stays under 2gb memory"
+    },
+    {
+      "id": "code-10",
+      "mode": "coding",
+      "category": "ci_cd",
+      "draft": "github actions workflow runs full integration tests even when only docs markdown files changed, add path filters and pip wheel caching"
+    },
+    {
+      "id": "code-11",
+      "mode": "coding",
+      "category": "security",
+      "draft": "review our file upload endpoint in express for path traversal, mime spoofing, and zip bomb risks, restrict to pdf and png under 10mb"
+    },
+    {
+      "id": "code-12",
+      "mode": "coding",
+      "category": "short_simple",
+      "draft": "add a retry decorator with 3 attempts and jitter for httpx timeouts in python"
+    }
+  ]
+}

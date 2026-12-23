@@ -1,0 +1,325 @@
+"""Application lifecycle and CLI entrypoint for Windows Prompt Enhancer."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import threading
+from pathlib import Path
+from typing import List, Optional
+
+from prompt_enhancer.clipboard import TransactionalClipboard
+from prompt_enhancer.config import AppConfig, load_config, save_config
+from prompt_enhancer.credentials import CredentialManager, configure_safe_logging
+from prompt_enhancer.hotkeys import create_hotkey_backend
+from prompt_enhancer.launcher import (
+    SingleInstanceGuard,
+    install_launcher_shortcut,
+    is_launcher_shortcut_installed,
+    uninstall_launcher_shortcut,
+)
+from prompt_enhancer.llm_client import PromptEnhancementEngine
+from prompt_enhancer.pipeline import PipelineState, RefinementPipeline
+from prompt_enhancer.tray import TrayController
+from prompt_enhancer.ui import TkStatusPresenter
+from prompt_enhancer.undo import UndoManager
+from prompt_enhancer.window_inspector import WindowInspector
+
+
+class PromptEnhancerApp:
+    """Wires all seven architecture components and runs the background utility."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        config_path: Path,
+        explicit_config_path: Optional[Path] = None,
+        enable_tray: bool = True,
+    ) -> None:
+        self.config = config
+        self.config_path = config_path
+        self._explicit_config_path = explicit_config_path
+        self._enable_tray = enable_tray
+        self.logger = configure_safe_logging(logging.INFO)
+        self.instance_guard = SingleInstanceGuard()
+        self.credential_manager = CredentialManager()
+        self.clipboard = TransactionalClipboard()
+        self.window_inspector = WindowInspector()
+        self.llm_engine = PromptEnhancementEngine(config, self.credential_manager)
+        self.undo_manager = UndoManager()
+        self.presenter: Optional[TkStatusPresenter] = None
+        self.pipeline: Optional[RefinementPipeline] = None
+        self.tray: Optional[TrayController] = None
+        self.hotkey_backend = create_hotkey_backend(config.hotkey_backend)
+
+    def _on_pipeline_state_change(self, state: PipelineState) -> None:
+        if self.tray is not None:
+            self.tray.update_state(state.value)
+
+    def _init_ui_and_pipeline(self) -> None:
+        self.presenter = TkStatusPresenter(
+            toast_position=self.config.toast_position,
+            on_copy_fallback=self._copy_fallback_text,
+        )
+        self.pipeline = RefinementPipeline(
+            config=self.config,
+            clipboard=self.clipboard,
+            window_inspector=self.window_inspector,
+            llm_engine=self.llm_engine,
+            undo_manager=self.undo_manager,
+            presenter=self.presenter,
+            on_state_change=self._on_pipeline_state_change,
+        )
+        if self._enable_tray:
+            self.tray = TrayController(
+                model_name=self.config.model,
+                activate_hotkey=self.config.hotkeys.activate_app,
+                quit_hotkey=self.config.hotkeys.exit_app,
+                on_toggle_pause=lambda: self._dispatch_async(self.pipeline.toggle_pause),  # type: ignore[union-attr]
+                on_open_setup=self._open_setup_from_tray,
+                on_open_config=self._open_config_file,
+                on_toggle_launcher=self._toggle_launcher_from_tray,
+                on_quit=self.shutdown,
+                is_paused=lambda: self.pipeline is not None and self.pipeline.state == PipelineState.PAUSED,
+                is_launcher_installed=is_launcher_shortcut_installed,
+            )
+
+    def _open_setup_from_tray(self) -> None:
+        if self.presenter is None:
+            return
+        self.presenter.schedule_setup_dialog(
+            self.config,
+            self.credential_manager,
+            on_saved=lambda: save_config(self.config, self.config_path),
+        )
+
+    def _open_config_file(self) -> None:
+        try:
+            save_config(self.config, self.config_path)
+            os.startfile(str(self.config_path))  # type: ignore[attr-defined]
+        except Exception as exc:
+            self.logger.warning("Could not open config file: %s", exc)
+            if self.presenter is not None:
+                self.presenter.show_toast("Could not open config.json.", level="error")
+
+    def _toggle_launcher_from_tray(self) -> None:
+        try:
+            if is_launcher_shortcut_installed():
+                uninstall_launcher_shortcut()
+                if self.presenter is not None:
+                    self.presenter.show_toast("Removed Start Menu activation shortcut.", level="info")
+            else:
+                install_launcher_shortcut(
+                    hotkey_combo=self.config.hotkeys.activate_app,
+                    config_path=self._explicit_config_path,
+                )
+                if self.presenter is not None:
+                    self.presenter.show_toast(
+                        f"Installed Start Menu hotkey ({self.config.hotkeys.activate_app}).",
+                        level="success",
+                    )
+        except Exception as exc:
+            self.logger.warning("Start Menu shortcut toggle failed: %s", exc)
+            if self.presenter is not None:
+                self.presenter.show_toast("Could not update Start Menu shortcut.", level="error")
+        finally:
+            if self.tray is not None:
+                self.tray.refresh_menu()
+
+    def _copy_fallback_text(self, text: str) -> None:
+        self.clipboard.write_text(text, exclude_from_history=False)
+
+    def _dispatch_async(self, fn) -> None:
+        threading.Thread(target=fn, daemon=True).start()
+
+    def _register_hotkeys(self) -> None:
+        assert self.pipeline is not None
+        hk = self.config.hotkeys
+        self.hotkey_backend.register(
+            {
+                hk.general_mode: lambda: self._dispatch_async(
+                    lambda: self.pipeline.refine_selection("general")
+                ),
+                hk.coding_mode: lambda: self._dispatch_async(
+                    lambda: self.pipeline.refine_selection("coding")
+                ),
+                hk.undo: lambda: self._dispatch_async(self.pipeline.trigger_undo),
+                hk.pause_toggle: lambda: self._dispatch_async(self.pipeline.toggle_pause),
+                hk.activate_app: lambda: self._dispatch_async(self.pipeline.activate),
+                hk.exit_app: self.shutdown,
+            }
+        )
+
+    def shutdown(self) -> None:
+        self.logger.info("Shutting down Windows Prompt Enhancer.")
+        self.undo_manager.clear()
+        if self.tray is not None:
+            self.tray.stop()
+        try:
+            self.hotkey_backend.stop()
+        except Exception:
+            pass
+        if self.presenter is not None:
+            self.presenter.request_shutdown()
+
+    def _sync_launcher_shortcut(self) -> None:
+        if not self.config.register_launcher_shortcut:
+            return
+        try:
+            lnk_path = install_launcher_shortcut(
+                hotkey_combo=self.config.hotkeys.activate_app,
+                config_path=self._explicit_config_path,
+            )
+            self.logger.info(
+                "Synced Windows activation shortcut (%s) at %s",
+                self.config.hotkeys.activate_app,
+                lnk_path,
+            )
+        except Exception as exc:
+            self.logger.warning("Could not sync Windows activation shortcut: %s", exc)
+
+    def run(self, force_setup: bool = False) -> int:
+        # Enforce single instance: if already running, wake/activate existing instance and exit.
+        if not self.instance_guard.acquire():
+            signaled = self.instance_guard.signal_existing_instance()
+            self.logger.info(
+                "Existing instance already active (wake_signaled=%s); exiting secondary launch.",
+                signaled,
+            )
+            return 0
+
+        try:
+            self._init_ui_and_pipeline()
+            assert self.presenter is not None and self.pipeline is not None
+
+            # Mandatory first-run privacy acknowledgment + Windows Credential Manager gate
+            if not self.presenter.show_first_run_setup(
+                self.config, self.credential_manager, force_show=force_setup
+            ):
+                self.logger.info("Setup cancelled or privacy notice declined; exiting.")
+                return 1
+
+            save_config(self.config, self.config_path)
+
+            if not self.pipeline.initialize(has_api_key=self.credential_manager.has_api_key()):
+                self.logger.error("Initialization gate failed; exiting.")
+                return 1
+
+            self._sync_launcher_shortcut()
+            self._register_hotkeys()
+            self.hotkey_backend.start()
+            if self.tray is not None:
+                self.tray.start()
+            self.instance_guard.start_activation_listener(
+                lambda: self._dispatch_async(self.pipeline.activate)
+            )
+
+            hk = self.config.hotkeys
+            self.logger.info(
+                "Started (model=%s, backend=%s, config=%s)",
+                self.config.model,
+                self.config.hotkey_backend,
+                self.config_path,
+            )
+            self.logger.info(
+                "Hotkeys: General=%s | Coding=%s | Undo=%s | Pause=%s | Activate=%s | Exit=%s",
+                hk.general_mode,
+                hk.coding_mode,
+                hk.undo,
+                hk.pause_toggle,
+                hk.activate_app,
+                hk.exit_app,
+            )
+            self.presenter.show_toast(
+                f"Prompt Enhancer active ({hk.general_mode} / {hk.coding_mode})",
+                level="success",
+                duration_ms=2600,
+            )
+            try:
+                self.presenter.run_mainloop()
+            except KeyboardInterrupt:
+                pass
+            return 0
+        finally:
+            self.undo_manager.clear()
+            if self.tray is not None:
+                self.tray.stop()
+            try:
+                self.hotkey_backend.stop()
+            except Exception:
+                pass
+            self.instance_guard.close()
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Windows Prompt Enhancer — lightweight background prompt refinement utility."
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to non-secret config.json (default: %%APPDATA%%\\WindowsPromptEnhancer\\config.json).",
+    )
+    parser.add_argument(
+        "--setup",
+        action="store_true",
+        help="Open the first-run privacy & Windows Credential Manager key setup dialog.",
+    )
+    parser.add_argument(
+        "--print-config",
+        action="store_true",
+        help="Print active non-secret configuration JSON and exit.",
+    )
+    parser.add_argument(
+        "--install-launcher",
+        action="store_true",
+        help="Install/update the Windows Start Menu shortcut bound to the activation hotkey.",
+    )
+    parser.add_argument(
+        "--uninstall-launcher",
+        action="store_true",
+        help="Remove the Windows Start Menu activation shortcut and exit.",
+    )
+    parser.add_argument(
+        "--no-tray",
+        action="store_true",
+        help="Disable the Windows system tray icon.",
+    )
+    args = parser.parse_args(argv)
+
+    config, cfg_path = load_config(args.config)
+
+    if args.print_config:
+        print(f"# Config path: {cfg_path}")
+        print(json.dumps(config.to_dict(), indent=2))
+        return 0
+
+    if args.install_launcher:
+        lnk_path = install_launcher_shortcut(
+            hotkey_combo=config.hotkeys.activate_app,
+            config_path=args.config,
+        )
+        print(
+            f"Installed Windows activation shortcut ({config.hotkeys.activate_app}) at:\n{lnk_path}"
+        )
+        return 0
+
+    if args.uninstall_launcher:
+        removed = uninstall_launcher_shortcut()
+        print("Removed Windows activation shortcut." if removed else "No launcher shortcut found.")
+        return 0
+
+    app = PromptEnhancerApp(
+        config=config,
+        config_path=cfg_path,
+        explicit_config_path=args.config,
+        enable_tray=not args.no_tray,
+    )
+    return app.run(force_setup=args.setup)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

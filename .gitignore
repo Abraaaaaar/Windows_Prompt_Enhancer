@@ -1,0 +1,29 @@
+# Secrets & local environment files (API keys MUST live in Windows Credential Manager)
+.env
+.env.*
+
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python caches & artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build & packaging artifacts
+build/
+dist/
+*.spec
+*.exe
+
+# Local runtime & private benchmark logs
+*.log
+reports/*.local.json
+reports/*.local.md
