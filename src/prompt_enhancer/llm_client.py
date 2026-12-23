@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -150,7 +150,7 @@ class PromptEnhancementEngine:
         thinking_cfg = build_thinking_config(self.config.model, self.config.thinking_level)
         gen_config = genai_types.GenerateContentConfig(
             system_instruction=mode.system_prompt,
-            temperature=0.3,
+            temperature=float(self.config.temperature),
             thinking_config=thinking_cfg,
         )
 
@@ -211,3 +211,23 @@ class PromptEnhancementEngine:
             prompt_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
             output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0),
         )
+
+    def list_available_models(self, flash_only: bool = False) -> List[str]:
+        """Query Google GenAI API for available Gemini model IDs on the stored BYOK key."""
+        try:
+            api_key = self.credential_manager.require_api_key()
+        except CredentialNotConfiguredError as exc:
+            raise AuthenticationError(str(exc)) from exc
+
+        client = self._client_factory(api_key, self.config.request_timeout_seconds)
+        names: List[str] = []
+        for model in client.models.list():
+            raw_name = str(getattr(model, "name", "") or "")
+            bare = raw_name.removeprefix("models/")
+            if not bare or "image" in bare.lower() or "embedding" in bare.lower():
+                continue
+            if flash_only and "flash" not in bare.lower():
+                continue
+            if "gemini" in bare.lower():
+                names.append(bare)
+        return sorted(set(names))

@@ -104,10 +104,12 @@ class TrayController:
         on_quit: Callable[[], None],
         is_paused: Callable[[], bool],
         is_launcher_installed: Callable[[], bool],
+        on_open_dashboard: Optional[Callable[[], None]] = None,
     ) -> None:
         self.model_name = model_name
         self.activate_hotkey = activate_hotkey
         self.quit_hotkey = quit_hotkey
+        self._on_open_dashboard = on_open_dashboard
         self._on_toggle_pause = on_toggle_pause
         self._on_open_setup = on_open_setup
         self._on_open_config = on_open_config
@@ -133,28 +135,46 @@ class TrayController:
     def _build_menu(self):
         import pystray
 
-        return pystray.Menu(
-            pystray.MenuItem(self._status_text, None, enabled=False),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem(self._pause_label, lambda _icon, _item: self._on_toggle_pause()),
-            pystray.MenuItem(
-                "API Key & Privacy Setup...",
-                lambda _icon, _item: self._on_open_setup(),
-            ),
-            pystray.MenuItem(
-                "Open config.json",
-                lambda _icon, _item: self._on_open_config(),
-            ),
-            pystray.MenuItem(
-                self._launcher_label,
-                lambda _icon, _item: self._on_toggle_launcher(),
-            ),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                f"Quit ({self.quit_hotkey})",
-                lambda _icon, _item: self._on_quit(),
-            ),
+        items = []
+        if self._on_open_dashboard is not None:
+            items.append(
+                pystray.MenuItem(
+                    "Open Dashboard",
+                    lambda _icon, _item: self._on_open_dashboard(),  # type: ignore[misc]
+                    default=True,
+                )
+            )
+        items.extend(
+            [
+                pystray.MenuItem(self._status_text, None, enabled=False),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem(self._pause_label, lambda _icon, _item: self._on_toggle_pause()),
+                pystray.MenuItem(
+                    "API Key & Privacy Setup...",
+                    lambda _icon, _item: self._on_open_setup(),
+                ),
+                pystray.MenuItem(
+                    "Open config.json",
+                    lambda _icon, _item: self._on_open_config(),
+                ),
+                pystray.MenuItem(
+                    self._launcher_label,
+                    lambda _icon, _item: self._on_toggle_launcher(),
+                ),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem(
+                    f"Quit ({self.quit_hotkey})",
+                    lambda _icon, _item: self._on_quit(),
+                ),
+            ]
         )
+        return pystray.Menu(*items)
+
+    def update_config_labels(self, model_name: str, activate_hotkey: str, quit_hotkey: str) -> None:
+        self.model_name = model_name
+        self.activate_hotkey = activate_hotkey
+        self.quit_hotkey = quit_hotkey
+        self.refresh_menu()
 
     def start(self) -> bool:
         """Start the Windows system tray icon on a background thread."""

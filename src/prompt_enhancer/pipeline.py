@@ -30,6 +30,7 @@ from prompt_enhancer.llm_client import (
     RateLimitError,
     RequestTimeoutError,
 )
+from prompt_enhancer.stats import SessionStats
 from prompt_enhancer.ui import StatusPresenter
 from prompt_enhancer.undo import UndoManager
 from prompt_enhancer.window_inspector import TargetContext, WindowInspector
@@ -67,6 +68,7 @@ class RefinementPipeline:
         presenter: StatusPresenter,
         paste_settle_seconds: float = 0.12,
         on_state_change: Optional[Callable[[PipelineState], None]] = None,
+        session_stats: Optional[SessionStats] = None,
     ) -> None:
         self.config = config
         self.clipboard = clipboard
@@ -76,6 +78,7 @@ class RefinementPipeline:
         self.presenter = presenter
         self.paste_settle_seconds = paste_settle_seconds
         self._on_state_change = on_state_change
+        self.session_stats = session_stats or SessionStats()
 
         self._state = PipelineState.UNINITIALIZED
         self._state_lock = threading.Lock()
@@ -360,6 +363,7 @@ class RefinementPipeline:
                 OutputValidationError,
                 PromptEnhancerError,
             ) as exc:
+                self.session_stats.record_failure()
                 res = self.clipboard.restore_if_unchanged(snapshot, expected_sequence=util_seq)
                 logger.warning("Refinement failed mode=%s error=%s", mode_id, type(exc).__name__)
                 self.presenter.show_toast(str(exc), level="error", duration_ms=4000)
@@ -377,6 +381,12 @@ class RefinementPipeline:
                 post_capture_input_tick=post_capture_input_tick,
             )
             if not verified:
+                self.session_stats.record_success(
+                    latency_ms=result.latency_ms,
+                    prompt_tokens=result.prompt_tokens,
+                    output_tokens=result.output_tokens,
+                    fallback=True,
+                )
                 res = self.clipboard.restore_if_unchanged(snapshot, expected_sequence=latest_util_seq)
                 logger.info(
                     "Auto-paste aborted (%s); opening fallback UI; restore=%s",
@@ -435,6 +445,12 @@ class RefinementPipeline:
 
             restore_res = self.clipboard.restore_if_unchanged(
                 snapshot, expected_sequence=paste_seq
+            )
+            self.session_stats.record_success(
+                latency_ms=result.latency_ms,
+                prompt_tokens=result.prompt_tokens,
+                output_tokens=result.output_tokens,
+                fallback=False,
             )
             logger.info(
                 "Refinement complete mode=%s app=%s output_chars=%d latency_ms=%.0f restore=%s",
@@ -521,6 +537,7 @@ class RefinementPipeline:
                 time.sleep(self.paste_settle_seconds)
 
             self.undo_manager.mark_restored()
+            self.session_stats.record_undo()
             restore_res = self.clipboard.restore_if_unchanged(
                 snapshot, expected_sequence=paste_seq
             )

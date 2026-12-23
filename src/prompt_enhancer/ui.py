@@ -71,12 +71,23 @@ class TkStatusPresenter:
         self.toast_position = toast_position
         self._on_copy_fallback = on_copy_fallback
         self._queue: "queue.Queue[tuple[str, tuple]]" = queue.Queue()
-        self._root = tk.Tk()
+        try:
+            import customtkinter as ctk
+
+            ctk.set_appearance_mode("dark")
+            ctk.set_default_color_theme("blue")
+            self._root = ctk.CTk()
+        except Exception:
+            self._root = tk.Tk()
         self._root.withdraw()
         self._root.title("Windows Prompt Enhancer")
         self._toast_win: Optional[tk.Toplevel] = None
         self._toast_after_id: Optional[str] = None
         self._stopped = False
+
+    @property
+    def root(self) -> tk.Tk:
+        return self._root
 
     def show_first_run_setup(
         self,
@@ -263,6 +274,10 @@ class TkStatusPresenter:
         """Open the privacy/API-key setup dialog safely from a background thread (e.g. tray menu)."""
         self._queue.put(("setup", (config, credential_manager, on_saved)))
 
+    def schedule_callback(self, fn: Callable[[], None]) -> None:
+        """Schedule an arbitrary UI callback safely onto the main Tk thread."""
+        self._queue.put(("callback", (fn,)))
+
     def request_shutdown(self) -> None:
         self._queue.put(("shutdown", ()))
 
@@ -443,6 +458,9 @@ class TkStatusPresenter:
                     cfg, cred_mgr, on_saved = args
                     if self.show_first_run_setup(cfg, cred_mgr, force_show=True) and on_saved:
                         on_saved()
+                elif action == "callback":
+                    (fn,) = args
+                    fn()
                 elif action == "shutdown":
                     self._stopped = True
                     self._destroy_toast()

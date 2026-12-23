@@ -13,17 +13,20 @@ from typing import List, Optional
 from prompt_enhancer.clipboard import TransactionalClipboard
 from prompt_enhancer.config import AppConfig, load_config, save_config
 from prompt_enhancer.credentials import CredentialManager, configure_safe_logging
+from prompt_enhancer.dashboard import DashboardWindow
 from prompt_enhancer.hotkeys import create_hotkey_backend
 from prompt_enhancer.launcher import (
     SingleInstanceGuard,
     default_desktop_shortcut_path,
+    default_icon_path,
     install_launcher_shortcut,
     is_launcher_shortcut_installed,
     uninstall_launcher_shortcut,
 )
 from prompt_enhancer.llm_client import PromptEnhancementEngine
 from prompt_enhancer.pipeline import PipelineState, RefinementPipeline
-from prompt_enhancer.tray import TrayController
+from prompt_enhancer.stats import SessionStats
+from prompt_enhancer.tray import TrayController, save_app_ico
 from prompt_enhancer.ui import TkStatusPresenter
 from prompt_enhancer.undo import UndoManager
 from prompt_enhancer.window_inspector import WindowInspector
@@ -50,7 +53,9 @@ class PromptEnhancerApp:
         self.window_inspector = WindowInspector()
         self.llm_engine = PromptEnhancementEngine(config, self.credential_manager)
         self.undo_manager = UndoManager()
+        self.session_stats = SessionStats()
         self.presenter: Optional[TkStatusPresenter] = None
+        self.dashboard: Optional[DashboardWindow] = None
         self.pipeline: Optional[RefinementPipeline] = None
         self.tray: Optional[TrayController] = None
         self.hotkey_backend = create_hotkey_backend(config.hotkey_backend)
@@ -72,12 +77,38 @@ class PromptEnhancerApp:
             undo_manager=self.undo_manager,
             presenter=self.presenter,
             on_state_change=self._on_pipeline_state_change,
+            session_stats=self.session_stats,
+        )
+        ico_path: Optional[Path] = None
+        try:
+            ico_path = save_app_ico(default_icon_path())
+        except Exception:
+            ico_path = None
+
+        self.dashboard = DashboardWindow(
+            root=self.presenter.root,
+            config=self.config,
+            config_path=self.config_path,
+            credential_manager=self.credential_manager,
+            session_stats=self.session_stats,
+            get_pipeline_state=lambda: self.pipeline.state.value if self.pipeline else "IDLE",
+            on_apply_config=self.apply_config,
+            on_toggle_pause=lambda: self._dispatch_async(self.pipeline.toggle_pause),  # type: ignore[union-attr]
+            on_list_models=self.llm_engine.list_available_models,
+            on_open_config_file=self._open_config_file,
+            on_install_shortcuts=self._install_shortcuts,
+            on_uninstall_shortcuts=self._uninstall_shortcuts,
+            is_start_menu_installed=is_launcher_shortcut_installed,
+            is_desktop_installed=lambda: is_launcher_shortcut_installed(default_desktop_shortcut_path()),
+            on_quit=self.shutdown,
+            icon_path=ico_path,
         )
         if self._enable_tray:
             self.tray = TrayController(
                 model_name=self.config.model,
                 activate_hotkey=self.config.hotkeys.activate_app,
                 quit_hotkey=self.config.hotkeys.exit_app,
+                on_open_dashboard=self.open_dashboard,
                 on_toggle_pause=lambda: self._dispatch_async(self.pipeline.toggle_pause),  # type: ignore[union-attr]
                 on_open_setup=self._open_setup_from_tray,
                 on_open_config=self._open_config_file,
@@ -86,6 +117,71 @@ class PromptEnhancerApp:
                 is_paused=lambda: self.pipeline is not None and self.pipeline.state == PipelineState.PAUSED,
                 is_launcher_installed=is_launcher_shortcut_installed,
             )
+
+    def open_dashboard(self) -> None:
+        if self.presenter is not None and self.dashboard is not None:
+            self.presenter.schedule_callback(self.dashboard.show)
+
+    def _install_shortcuts(self, include_desktop: bool = True) -> str:
+        install_launcher_shortcut(
+            hotkey_combo=self.config.hotkeys.activate_app,
+            config_path=self._explicit_config_path,
+        )
+        if include_desktop:
+            install_launcher_shortcut(
+                hotkey_combo=None,
+                config_path=self._explicit_config_path,
+                shortcut_path=default_desktop_shortcut_path(),
+            )
+        if self.tray is not None:
+            self.tray.refresh_menu()
+        return f"Installed Start Menu ({self.config.hotkeys.activate_app}) & Desktop shortcuts."
+
+    def _uninstall_shortcuts(self, include_desktop: bool = True) -> str:
+        uninstall_launcher_shortcut()
+        if include_desktop:
+            uninstall_launcher_shortcut(default_desktop_shortcut_path())
+        if self.tray is not None:
+            self.tray.refresh_menu()
+        return "Removed Start Menu & Desktop shortcuts."
+
+    def apply_config(self, new_config: AppConfig) -> None:
+        """Validate, save, and hot-reload runtime config and global hotkeys without restarting."""
+        new_config.validate()
+        save_config(new_config, self.config_path)
+
+        backend_changed = new_config.hotkey_backend != self.config.hotkey_backend
+        self.config = new_config
+        self.llm_engine.config = new_config
+        if self.pipeline is not None:
+            self.pipeline.config = new_config
+        if self.presenter is not None:
+            self.presenter.toast_position = new_config.toast_position
+
+        # Hot-reload global hotkey bindings (including custom modes)
+        if self.pipeline is not None:
+            try:
+                self.hotkey_backend.stop()
+            except Exception:
+                pass
+            if backend_changed:
+                self.hotkey_backend = create_hotkey_backend(new_config.hotkey_backend)
+            self._register_hotkeys()
+            self.hotkey_backend.start()
+
+        if self.tray is not None:
+            self.tray.update_config_labels(
+                model_name=new_config.model,
+                activate_hotkey=new_config.hotkeys.activate_app,
+                quit_hotkey=new_config.hotkeys.exit_app,
+            )
+        self.logger.info(
+            "Hot-reloaded config (model=%s, temp=%.2f, backend=%s, modes=%d)",
+            new_config.model,
+            new_config.temperature,
+            new_config.hotkey_backend,
+            len(new_config.modes),
+        )
 
     def _open_setup_from_tray(self) -> None:
         if self.presenter is None:
@@ -138,24 +234,35 @@ class PromptEnhancerApp:
     def _register_hotkeys(self) -> None:
         assert self.pipeline is not None
         hk = self.config.hotkeys
-        self.hotkey_backend.register(
-            {
-                hk.general_mode: lambda: self._dispatch_async(
-                    lambda: self.pipeline.refine_selection("general")
-                ),
-                hk.coding_mode: lambda: self._dispatch_async(
-                    lambda: self.pipeline.refine_selection("coding")
-                ),
-                hk.undo: lambda: self._dispatch_async(self.pipeline.trigger_undo),
-                hk.pause_toggle: lambda: self._dispatch_async(self.pipeline.toggle_pause),
-                hk.activate_app: lambda: self._dispatch_async(self.pipeline.activate),
-                hk.exit_app: self.shutdown,
-            }
-        )
+        bindings = {
+            hk.general_mode: lambda: self._dispatch_async(
+                lambda: self.pipeline.refine_selection("general")
+            ),
+            hk.coding_mode: lambda: self._dispatch_async(
+                lambda: self.pipeline.refine_selection("coding")
+            ),
+            hk.undo: lambda: self._dispatch_async(self.pipeline.trigger_undo),
+            hk.pause_toggle: lambda: self._dispatch_async(self.pipeline.toggle_pause),
+            hk.activate_app: lambda: self._dispatch_async(self.pipeline.activate),
+            hk.exit_app: self.shutdown,
+        }
+        for mode_id, mode_def in self.config.modes.items():
+            if mode_id not in ("general", "coding") and mode_def.hotkey:
+                bindings[mode_def.hotkey] = (
+                    lambda m=mode_id: self._dispatch_async(
+                        lambda: self.pipeline.refine_selection(m)  # type: ignore[union-attr]
+                    )
+                )
+        self.hotkey_backend.register(bindings)
 
     def shutdown(self) -> None:
         self.logger.info("Shutting down Windows Prompt Enhancer.")
         self.undo_manager.clear()
+        if self.dashboard is not None:
+            try:
+                self.dashboard.destroy()
+            except Exception:
+                pass
         if self.tray is not None:
             self.tray.stop()
         try:
@@ -181,7 +288,7 @@ class PromptEnhancerApp:
         except Exception as exc:
             self.logger.warning("Could not sync Windows activation shortcut: %s", exc)
 
-    def run(self, force_setup: bool = False) -> int:
+    def run(self, force_setup: bool = False, start_minimized: bool = False) -> int:
         # Enforce single instance: if already running, wake/activate existing instance and exit.
         if not self.instance_guard.acquire():
             signaled = self.instance_guard.signal_existing_instance()
@@ -214,7 +321,7 @@ class PromptEnhancerApp:
             if self.tray is not None:
                 self.tray.start()
             self.instance_guard.start_activation_listener(
-                lambda: self._dispatch_async(self.pipeline.activate)
+                lambda: (self._dispatch_async(self.pipeline.activate), self.open_dashboard())
             )
 
             hk = self.config.hotkeys
@@ -233,6 +340,8 @@ class PromptEnhancerApp:
                 hk.activate_app,
                 hk.exit_app,
             )
+            if not start_minimized:
+                self.open_dashboard()
             self.presenter.show_toast(
                 f"Prompt Enhancer active ({hk.general_mode} / {hk.coding_mode})",
                 level="success",
@@ -294,6 +403,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Disable the Windows system tray icon.",
     )
+    parser.add_argument(
+        "--minimized",
+        action="store_true",
+        help="Start minimized in the Windows system tray without opening the Dashboard window.",
+    )
     args = parser.parse_args(argv)
 
     config, cfg_path = load_config(args.config)
@@ -335,7 +449,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         explicit_config_path=args.config,
         enable_tray=not args.no_tray,
     )
-    return app.run(force_setup=args.setup)
+    return app.run(force_setup=args.setup, start_minimized=args.minimized)
 
 
 if __name__ == "__main__":

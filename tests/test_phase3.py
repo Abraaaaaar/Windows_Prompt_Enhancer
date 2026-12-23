@@ -255,5 +255,128 @@ def test_pyinstaller_build_command_contains_required_hidden_imports(tmp_path: Pa
     cmd = build_pyinstaller_command(onedir=False, console=False, icon_path=tmp_path / "app.ico")
     assert "--onefile" in cmd
     assert "--noconsole" in cmd
+    assert "customtkinter" in cmd
     for hidden in HIDDEN_IMPORTS:
         assert hidden in cmd
+
+
+# ---------------------------------------------------------------------------
+# Desktop Dashboard App: SessionStats, Temperature, Custom Modes & Hot-Reload
+# ---------------------------------------------------------------------------
+
+
+def test_session_stats_tracking_and_reset() -> None:
+    from prompt_enhancer.stats import SessionStats
+
+    stats = SessionStats()
+    stats.record_success(latency_ms=1000.0, prompt_tokens=200, output_tokens=100, fallback=False)
+    stats.record_success(latency_ms=2000.0, prompt_tokens=300, output_tokens=200, fallback=True)
+    stats.record_failure()
+    stats.record_undo()
+
+    snap = stats.snapshot()
+    assert snap.total_requests == 3
+    assert snap.succeeded == 1
+    assert snap.aborted_to_fallback == 1
+    assert snap.failed == 1
+    assert snap.undo_restored == 1
+    assert snap.avg_latency_ms == 1500.0
+    assert snap.total_prompt_tokens == 500
+    assert snap.total_output_tokens == 300
+    assert snap.estimated_cost_usd > 0
+
+    stats.reset()
+    assert stats.snapshot().total_requests == 0
+
+
+def test_config_temperature_and_custom_mode_hotkey_roundtrip(tmp_path: Path) -> None:
+    import pytest
+    from prompt_enhancer.config import ModeDefinition, load_config, save_config
+
+    cfg_path = tmp_path / "dash_cfg.json"
+    cfg = AppConfig(temperature=0.85)
+    cfg.modes["email"] = ModeDefinition(
+        id="email",
+        label="Email Polish",
+        system_prompt="Polish this email draft cleanly.",
+        hotkey="ctrl+alt+e",
+    )
+    save_config(cfg, cfg_path)
+
+    loaded, _ = load_config(cfg_path)
+    assert loaded.temperature == 0.85
+    assert "email" in loaded.modes
+    assert loaded.modes["email"].hotkey == "ctrl+alt+e"
+
+    bad = AppConfig(temperature=2.5)
+    with pytest.raises(ValueError, match="temperature"):
+        bad.validate()
+
+
+def test_app_hot_reload_registers_custom_mode_hotkeys(tmp_path: Path) -> None:
+    import copy
+    from prompt_enhancer.app import PromptEnhancerApp
+    from prompt_enhancer.config import ModeDefinition, load_config
+
+    cfg_path = tmp_path / "hotreload_cfg.json"
+    cfg, _ = load_config(cfg_path)
+    app = PromptEnhancerApp(config=cfg, config_path=cfg_path, enable_tray=False)
+
+    events = {"registered": {}, "starts": 0, "stops": 0}
+
+    class SpyBackend:
+        def register(self, bindings) -> None:
+            events["registered"] = dict(bindings)
+
+        def start(self) -> None:
+            events["starts"] += 1
+
+        def stop(self) -> None:
+            events["stops"] += 1
+
+    app.hotkey_backend = SpyBackend()  # type: ignore[assignment]
+    app.pipeline = _make_phase3_pipeline()[0]
+
+    updated = copy.deepcopy(cfg)
+    updated.temperature = 0.7
+    updated.modes["summary"] = ModeDefinition(
+        id="summary",
+        label="Summary",
+        system_prompt="Summarize concisely.",
+        hotkey="ctrl+alt+s",
+    )
+    app.apply_config(updated)
+
+    assert app.config.temperature == 0.7
+    assert app.llm_engine.config.temperature == 0.7
+    assert "ctrl+alt+s" in events["registered"]
+    assert events["stops"] == 1
+    assert events["starts"] == 1
+
+
+def test_llm_list_available_models_filters_non_text_models() -> None:
+    from types import SimpleNamespace
+    from prompt_enhancer.llm_client import PromptEnhancementEngine
+
+    class FakeCreds:
+        def require_api_key(self) -> str:
+            return "dummy-key"
+
+    class FakeClient:
+        class models:
+            @staticmethod
+            def list():
+                return [
+                    SimpleNamespace(name="models/gemini-3.5-flash-lite"),
+                    SimpleNamespace(name="models/gemini-3.8-flash"),
+                    SimpleNamespace(name="models/gemini-2.5-flash-image"),
+                    SimpleNamespace(name="models/text-embedding-004"),
+                ]
+
+    engine = PromptEnhancementEngine(
+        config=AppConfig(),
+        credential_manager=FakeCreds(),  # type: ignore[arg-type]
+        client_factory=lambda _k, _t: FakeClient(),  # type: ignore[arg-type]
+    )
+    models = engine.list_available_models()
+    assert models == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]

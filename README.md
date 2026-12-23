@@ -48,8 +48,19 @@ Optional flags:
 - `--config <path>`: Use a custom non-secret `config.json` path.
 - `--print-config`: Print the active non-secret configuration and exit.
 - `--install-launcher`: Install or update the Windows Start Menu shortcut bound to the activation hotkey (`Ctrl + Alt + O` by default).
+- `--desktop-shortcut`: Also install/remove a Desktop icon alongside `--install-launcher` / `--uninstall-launcher`.
 - `--uninstall-launcher`: Remove the Windows Start Menu activation shortcut.
+- `--minimized`: Start minimized in the Windows system tray without opening the Dashboard window.
 - `--no-tray`: Run without the Windows system tray icon.
+
+## Desktop Dashboard App (CustomTkinter + System Tray)
+
+Launching the app opens the modern dark **Windows Prompt Enhancer Dashboard** (closing the window minimizes cleanly to the System Tray while hotkeys keep running):
+
+- **Model & Stats:** Switch Gemini models (plus live **Refresh Models** from your API key), tune **Creativity (Temperature)** and **Thinking Level**, and view in-memory **Session Stats** (refinements, average latency, tokens, estimated USD cost).
+- **Modes & Prompts:** Edit General and Coding system prompts or **create custom modes** with their own global hotkeys.
+- **Hotkeys & Settings:** Visually customize all global hotkeys, backend (`pynput` / `keyboard`), toast position, timeout, and length limits with **instant live hot-reload** (no restart needed).
+- **Safety & System:** Manage your BYOK API key in Windows Credential Manager, edit the opt-in `Ctrl+A` app allowlist, and install/remove Smart App Control–safe Start Menu & Desktop shortcuts.
 
 ## System Tray & Standalone `.exe` Packaging (Phase 3)
 

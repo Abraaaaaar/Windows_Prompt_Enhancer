@@ -15,6 +15,7 @@ dependencies = [
     "pynput>=1.7.7",
     "pystray>=0.19.5",
     "Pillow>=10.0.0",
+    "customtkinter>=5.2.2",
 ]
 
 [project.optional-dependencies]

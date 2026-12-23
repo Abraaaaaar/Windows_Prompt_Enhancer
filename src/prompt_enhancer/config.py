@@ -91,6 +91,7 @@ class ModeDefinition:
     id: str
     label: str
     system_prompt: str
+    hotkey: Optional[str] = None
 
 
 def default_modes() -> Dict[str, ModeDefinition]:
@@ -112,6 +113,7 @@ def default_modes() -> Dict[str, ModeDefinition]:
 class AppConfig:
     model: str = DEFAULT_MODEL
     thinking_level: str = DEFAULT_THINKING_LEVEL
+    temperature: float = 0.3
     hotkey_backend: str = DEFAULT_HOTKEY_BACKEND
     hotkeys: HotkeysConfig = field(default_factory=HotkeysConfig)
     modes: Dict[str, ModeDefinition] = field(default_factory=default_modes)
@@ -132,6 +134,8 @@ class AppConfig:
             raise ValueError(
                 f"Config 'thinking_level' must be one of {SUPPORTED_THINKING_LEVELS}."
             )
+        if not (0.0 <= self.temperature <= 2.0):
+            raise ValueError("Config 'temperature' must be between 0.0 and 2.0.")
         if self.hotkey_backend not in SUPPORTED_HOTKEY_BACKENDS:
             raise ValueError(
                 f"Config 'hotkey_backend' must be one of {SUPPORTED_HOTKEY_BACKENDS}."
@@ -155,6 +159,7 @@ class AppConfig:
         return {
             "model": self.model,
             "thinking_level": self.thinking_level,
+            "temperature": round(float(self.temperature), 2),
             "hotkey_backend": self.hotkey_backend,
             "hotkeys": asdict(self.hotkeys),
             "modes": {
@@ -211,15 +216,18 @@ class AppConfig:
                     raw_prompt = DEFAULT_GENERAL_SYSTEM_PROMPT
                 elif mode_id == "coding" and raw_prompt == _LEGACY_CODING_SYSTEM_PROMPT:
                     raw_prompt = DEFAULT_CODING_SYSTEM_PROMPT
+                raw_hotkey = mode_val.get("hotkey")
                 modes[mode_id] = ModeDefinition(
                     id=str(mode_val.get("id", mode_id)),
                     label=str(mode_val.get("label", base.label if base else mode_id.title())),
                     system_prompt=raw_prompt,
+                    hotkey=str(raw_hotkey).strip() if raw_hotkey else None,
                 )
 
         cfg = cls(
             model=str(raw.get("model", defaults.model)),
             thinking_level=str(raw.get("thinking_level", defaults.thinking_level)).lower(),
+            temperature=float(raw.get("temperature", defaults.temperature)),
             hotkey_backend=str(raw.get("hotkey_backend", defaults.hotkey_backend)).lower(),
             hotkeys=hotkeys,
             modes=modes,

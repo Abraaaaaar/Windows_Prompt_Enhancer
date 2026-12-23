@@ -52,6 +52,8 @@ def build_pyinstaller_command(
         str(PROJECT_ROOT / "src"),
         "--specpath",
         str(PROJECT_ROOT / "build"),
+        "--collect-data",
+        "customtkinter",
     ]
     for mod in HIDDEN_IMPORTS:
         cmd.extend(["--hidden-import", mod])
