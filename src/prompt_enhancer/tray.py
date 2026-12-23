@@ -1,10 +1,11 @@
-"""Phase 3 System Tray Controller (`pystray` + `Pillow`).
+"""System Tray Controller (`pystray` + `Pillow`) aligned with the centralized theme.
 
 Provides:
-- Programmatically rendered tray & Windows `.ico` icons (zero fragile asset paths).
+- 4x supersampled anti-aliased tray & multi-resolution Windows `.ico` icons.
 - Live visual state updates (`active`, `refining`, `paused`).
-- Clean right-click menu: status display, Pause/Resume, Setup (Privacy & API Key),
-  Open Config File, Toggle Start Menu Activation Shortcut, and Quit.
+- Clean right-click menu: Open Dashboard (default), status display, Pause/Resume,
+  API Key & Privacy Setup, Open Config File, Toggle Start Menu Activation Shortcut,
+  and Quit.
 """
 
 from __future__ import annotations
@@ -15,35 +16,41 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageDraw
 
+from prompt_enhancer.theme import COLORS
+
 logger = logging.getLogger("prompt_enhancer.tray")
 
-_STATE_STYLES = {
-    "active": ("#0F172A", "#38BDF8", "#E0F2FE"),
-    "refining": ("#1E1B4B", "#F59E0B", "#FEF3C7"),
-    "paused": ("#1E293B", "#64748B", "#CBD5E1"),
-}
+# Main app logo palette (shared identically across in-app logo, taskbar .ico, and system tray)
+_MAIN_LOGO_BG = "#09090B"
+_MAIN_LOGO_BORDER = "#3E3E4A"
+_MAIN_LOGO_SPARK = "#FFFFFF"
+_MAIN_LOGO_CORE = "#D4D4D8"
 
 
-def create_tray_icon_image(state: str = "active", size: int = 64) -> Image.Image:
-    """Render a crisp rounded-square spark icon for the Windows system tray or `.ico`."""
-    bg_hex, accent_hex, core_hex = _STATE_STYLES.get(state, _STATE_STYLES["active"])
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+def create_main_logo_image(size: int = 64) -> Image.Image:
+    """Render the canonical monochrome app logo (used in-app, on taskbar, and in system tray)."""
+    scale = 4 if size < 128 else 2
+    hi = size * scale
+
+    img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    pad = max(2, size // 16)
-    radius = max(4, size // 5)
+    pad = max(4, hi // 18)
+    radius = max(12, hi // 4)
+    stroke = max(4, hi // 22)
+
     draw.rounded_rectangle(
-        [pad, pad, size - pad - 1, size - pad - 1],
+        [pad, pad, hi - pad - 1, hi - pad - 1],
         radius=radius,
-        fill=bg_hex,
-        outline=accent_hex,
-        width=max(2, size // 18),
+        fill=_MAIN_LOGO_BG,
+        outline=_MAIN_LOGO_BORDER,
+        width=stroke,
     )
 
-    cx = size / 2.0
-    cy = size / 2.0
-    outer = size * 0.30
-    inner = size * 0.10
+    cx = hi / 2.0
+    cy = hi / 2.0
+    outer = hi * 0.29
+    inner = hi * 0.095
     spark_points = [
         (cx, cy - outer),
         (cx + inner, cy - inner),
@@ -54,38 +61,77 @@ def create_tray_icon_image(state: str = "active", size: int = 64) -> Image.Image
         (cx - outer, cy),
         (cx - inner, cy - inner),
     ]
-    draw.polygon(spark_points, fill=accent_hex)
+    draw.polygon(spark_points, fill=_MAIN_LOGO_SPARK)
 
-    # Small inner highlight diamond
-    core = size * 0.09
+    core = hi * 0.085
     draw.polygon(
         [(cx, cy - core), (cx + core, cy), (cx, cy + core), (cx - core, cy)],
-        fill=core_hex,
+        fill=_MAIN_LOGO_CORE,
     )
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
-    if state == "paused":
-        # Overlay crisp pause bars in bottom-right corner
-        bar_w = max(2, size // 12)
-        bar_h = max(6, size // 4)
-        bx = size - pad - bar_w * 3 - 2
-        by = size - pad - bar_h - 3
-        draw.rectangle([bx, by, bx + bar_w, by + bar_h], fill="#F59E0B")
-        draw.rectangle(
-            [bx + bar_w * 2, by, bx + bar_w * 3, by + bar_h], fill="#F59E0B"
+
+def create_tray_icon_image(state: str = "active", size: int = 64) -> Image.Image:
+    """Render the system tray icon directly from the canonical main app logo.
+
+    Active state matches the main logo pixel-for-pixel; refining/paused keep the
+    exact same main logo with a subtle bottom-right status indicator badge.
+    """
+    if state == "active":
+        return create_main_logo_image(size=size)
+
+    scale = 4 if size < 128 else 2
+    hi = size * scale
+    img = create_main_logo_image(size=hi)
+    draw = ImageDraw.Draw(img)
+    pad = max(4, hi // 18)
+    stroke = max(4, hi // 22)
+
+    if state == "refining":
+        badge_r = hi * 0.14
+        bx = hi - pad - badge_r * 0.85
+        by = hi - pad - badge_r * 0.85
+        draw.ellipse(
+            [bx - badge_r, by - badge_r, bx + badge_r, by + badge_r],
+            fill=COLORS.warning,
+            outline=_MAIN_LOGO_BG,
+            width=max(2, stroke // 2),
         )
+    elif state == "paused":
+        badge_r = hi * 0.17
+        bx = hi - pad - badge_r * 0.9
+        by = hi - pad - badge_r * 0.9
+        draw.ellipse(
+            [bx - badge_r, by - badge_r, bx + badge_r, by + badge_r],
+            fill=COLORS.warning_bg,
+            outline=COLORS.warning,
+            width=max(2, stroke // 2),
+        )
+        bar_w = max(3, int(badge_r * 0.28))
+        bar_h = max(8, int(badge_r * 0.85))
+        gap = max(2, int(badge_r * 0.22))
+        top = int(by - bar_h / 2)
+        draw.rectangle([int(bx - gap / 2 - bar_w), top, int(bx - gap / 2), top + bar_h], fill=COLORS.warning)
+        draw.rectangle([int(bx + gap / 2), top, int(bx + gap / 2 + bar_w), top + bar_h], fill=COLORS.warning)
 
-    return img
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def save_app_ico(out_path: Path) -> Path:
-    """Save a multi-resolution Windows `.ico` file for PyInstaller `.exe` packaging."""
+    """Save the canonical main app logo as a multi-resolution `.ico` for taskbar & shortcuts."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    base = create_tray_icon_image(state="active", size=256)
+    base = create_main_logo_image(size=256)
     base.save(
         out_path,
         format="ICO",
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
+    try:
+        from win32com.shell import shell, shellcon
+
+        shell.SHChangeNotify(shellcon.SHCNE_ASSOCCHANGED, shellcon.SHCNF_IDLIST, None, None)
+    except Exception:
+        pass
     return out_path
 
 

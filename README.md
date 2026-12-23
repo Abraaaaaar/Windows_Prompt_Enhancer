@@ -1,90 +1,177 @@
 # Windows Prompt Enhancer
 
-A lightweight background Windows desktop utility in Python that transforms explicitly selected rough-draft text into clear, structured prompts in place using configurable global hotkeys and the Google GenAI SDK (`google-genai`) targeting Gemini Flash (`gemini-3.5-flash-lite` by default).
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Platform Windows 11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)](#quick-start)
+[![Google GenAI SDK](https://img.shields.io/badge/LLM-google--genai%20(Gemini%20Flash)-111115?style=flat-square)](https://ai.google.dev/)
+[![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](LICENSE)
 
-## Safety & Privacy Guarantees
+A lightweight, privacy-first Windows desktop utility in Python that transforms explicitly selected rough-draft text into clear, structured prompts **in place** across Windows applications using global hotkeys, transactional clipboard protection, focus/edit verification, and the official Google GenAI SDK (`google-genai`).
 
-- **Explicit Selection Default (`auto_select_enabled: false`):** Only text you actively highlight is captured. Automatic `Ctrl+A` is disabled by default to prevent overwriting entire documents, code files, or chat histories.
-- **Transactional Clipboard Integrity:** Tracks Windows clipboard sequence numbers (`GetClipboardSequenceNumber`), preserves multi-format payloads (plain text, HTML, RTF, DIB, HDROP, etc.) where safe, flags transient writes to stay out of Windows Clipboard History (`Win+V`) and cloud sync, and **skips restoration** if you copy something new while a request is in flight.
-- **Pre-Paste Focus & Draft Verification:** Before pasting, the utility verifies the original window still has focus and your selected draft has not changed. If you switch windows or edit your draft mid-request, automatic paste aborts cleanly and opens a **Manual-Insertion Fallback Dialog** with the refined prompt.
-- **Gated One-Level In-Memory Undo:** Stored strictly in volatile memory (never written to disk). Undo (`Ctrl + Alt + Z`) only restores the original draft when the original window is focused **and** the highlighted text still matches the utility's refined output.
-- **Secure BYOK Credential Storage:** Your Gemini API key is stored exclusively in **Windows Credential Manager** (`WinVaultKeyring`). Plaintext `.env` API keys and secret fields in `config.json` are prohibited.
-- **Zero Keystroke Logging & Zero Prompt Disk Logs:** Registers only configured hotkey combinations and never writes prompt drafts, refined responses, or API keys to disk logs.
+<p align="center">
+  <img src="docs/dashboard-home.png" alt="Windows Prompt Enhancer Dashboard — Home Page" width="900" />
+</p>
 
-## Privacy Notice
+---
 
-When you press a refinement hotkey, **only your currently highlighted text** is transmitted over HTTPS to Google's Gemini API using your own API key (BYOK). On first launch, the utility blocks all hotkeys and network calls until you explicitly review and accept the privacy disclosure and configure your key in Windows Credential Manager. Do not submit passwords, secrets, or restricted confidential information.
+## Highlights
 
-## Quick Start (Windows + Python 3.11+)
+- **In-Place Refinement with Safety Guardrails:** Highlight draft text anywhere and press `Ctrl + Alt + P` (**General Mode**) or `Ctrl + Alt + C` (**Coding / Antigravity Mode** — structured into **Goal**, **Context**, **Constraints**, and **Acceptance Criteria**).
+- **Non-Destructive Explicit Selection Default:** `auto_select_enabled` defaults to `false` (no blind `Ctrl+A` overwrites). Per-app `Ctrl+A` fallback is strictly opt-in via an explicit executable allowlist.
+- **Transactional Win32 Clipboard Protection:** Tracks `GetClipboardSequenceNumber()`, snapshots and restores multi-format payloads (plain text, HTML, RTF, DIB, HDROP), sets Windows Clipboard History & Cloud Sync exclusion flags (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory=0`, `CanUploadToCloudClipboard=0`), and skips restoration if you copy something new mid-request.
+- **Pre-Paste Focus & Draft Integrity Checks:** Verifies active window identity (`HWND` + `PID`), clipboard sequence, and `GetLastInputInfo` before pasting. If you switch windows or edit your draft mid-request, auto-paste aborts cleanly and opens a **Manual Insertion Fallback Dialog**.
+- **Gated One-Level In-Memory Undo (`Ctrl + Alt + Z`):** Stored strictly in volatile RAM (never written to disk) and only restores your original draft when the original window is focused and the selected text matches the refined output.
+- **BYOK Security via Windows Credential Manager:** Your Gemini API key is stored exclusively in Windows Credential Manager (`WinVaultKeyring`). Plaintext `.env` keys, secret fields in `config.json`, keystroke logging, and prompt disk logs are prohibited.
+- **Modern Dark Desktop Dashboard + System Tray:** Sleek total-black `#000000` workspace framed by `#141418` charcoal chrome, live in-memory session stats, model/temperature/thinking controls, custom prompt modes with custom hotkeys, instant live hot-reload, and a non-focus-stealing (`SW_SHOWNOACTIVATE`) floating status toast.
 
-### 1. Create a Virtual Environment & Install
+---
+
+## System Design
+
+### High-Level Architecture & Threading Model
+
+All Win32 UI rendering (`CustomTkinter` / `Tkinter`) runs on the **main thread**, while global hotkeys, Gemini API calls, `pystray` tray events, and the single-instance wake listener run on background threads that marshal UI updates safely through a thread-safe `queue.Queue`.
+
+```mermaid
+flowchart TD
+    subgraph BG["Background Threads"]
+        HK["Hotkey Controller\n(pynput / keyboard)\nExplicit hotkeys only"]
+        TRAY["System Tray Controller\n(pystray + Pillow)"]
+        WAKE["Single-Instance Guard\n(Win32 Mutex + Wake Event)"]
+    end
+
+    subgraph CORE["Refinement Pipeline & Safety Core (Worker Thread)"]
+        PIPE["RefinementPipeline\nSingle-flight state machine"]
+        WIN["Window & Focus Inspector\nHWND / PID / UIPI Elevation\nGetLastInputInfo + SendInput"]
+        CLIP["Transactional Clipboard\nSequence tracking + Multi-format\nHistory exclusion + Conditional restore"]
+        UNDO["Gated Undo Manager\nVolatile RAM only\nWindow + exact output match"]
+        STATS["SessionStats\nVolatile in-memory telemetry"]
+    end
+
+    subgraph EXT["Security & External API Boundary"]
+        CRED["Credential Manager\nWindows Vault (WinVaultKeyring)"]
+        CFG["AppConfig (config.json)\nNon-secret hotkeys, modes & bounds"]
+        LLM["Prompt Enhancement Engine\ngoogle-genai + <rough_draft> wrapping\nTimeout / Input-Output bounds"]
+        GEMINI[("Google Gemini API\nHTTPS (BYOK)")]
+    end
+
+    subgraph UI["Main Thread (Tk / CustomTkinter Event Loop)"]
+        QUEUE["Thread-Safe UI Queue"]
+        TOAST["Floating Status Toast\nWS_EX_NOACTIVATE + SW_SHOWNOACTIVATE\nDWM Rounded Corners"]
+        DASH["DashboardWindow\nModel & Stats | Modes | Hotkeys | Safety"]
+        FALLBACK["Manual Insertion Fallback Dialog\n& First-Run Privacy Gate"]
+    end
+
+    HK --> PIPE
+    TRAY --> QUEUE
+    WAKE --> PIPE
+    WAKE --> QUEUE
+    CFG --> PIPE
+    CFG --> LLM
+    CRED --> LLM
+
+    PIPE --> WIN
+    PIPE --> CLIP
+    PIPE --> LLM
+    PIPE --> UNDO
+    PIPE --> STATS
+    PIPE --> TRAY
+    PIPE --> QUEUE
+
+    LLM -->|"HTTPS (only on explicit hotkey)"| GEMINI
+
+    QUEUE --> TOAST
+    QUEUE --> DASH
+    QUEUE --> FALLBACK
+    DASH -->|"Hot-reload apply_config()"| CFG
+    DASH -->|"Read/Write Key"| CRED
+    STATS --> DASH
+```
+
+### Focus-Verified Refinement & Safety State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> UNINITIALIZED
+    UNINITIALIZED --> IDLE: Privacy accepted & API key in Windows Vault
+    IDLE --> PAUSED: Pause hotkey / Tray toggle
+    PAUSED --> IDLE: Resume or Activate (Ctrl+Alt+O)
+
+    IDLE --> CAPTURING: Mode hotkey pressed (single-flight lock)
+    CAPTURING --> IDLE: UIPI mismatch / empty selection / >8,000 chars\n(Conditionally restore clipboard + toast)
+    CAPTURING --> REFINING: Valid draft captured\n(Show pulsing non-focus-stealing toast)
+
+    REFINING --> IDLE: Timeout / Rate limit / API or output error\n(Leave text intact + restore clipboard + error toast)
+    REFINING --> VERIFYING_TARGET: Valid refined prompt returned
+
+    VERIFYING_TARGET --> IDLE: Window switched, draft edited, or user copied elsewhere\n(Abort auto-paste + open Manual Fallback Dialog)
+    VERIFYING_TARGET --> IDLE: Focus & draft verified unchanged\n(Paste Ctrl+V + store UndoRecord + restore clipboard + Done)
+```
+
+### Core Engineering Design Decisions
+
+| Subsystem | Module | Key Mechanism |
+| --- | --- | --- |
+| **Transactional Clipboard** | [clipboard.py](src/prompt_enhancer/clipboard.py) | Snapshots `GetClipboardSequenceNumber()` and copyable `HGLOBAL` formats (`CF_UNICODETEXT`, `HTML Format`, `Rich Text Format`, `CF_DIB`, `CF_HDROP`). Tags transient writes with Windows Clipboard History/Cloud Sync exclusion formats and skips restore if sequence changed externally. |
+| **Window, Elevation & Input** | [window_inspector.py](src/prompt_enhancer/window_inspector.py) | Detects Administrator/UIPI privilege mismatches via `OpenProcessToken(TOKEN_QUERY)` before injecting input. Waits for `Ctrl`/`Alt`/`Shift` release and sends stepped 15ms `SendInput` events for Chromium/Electron reliability. |
+| **Instruction-Data Isolation** | [llm_client.py](src/prompt_enhancer/llm_client.py) | Wraps every user draft inside `<rough_draft>...</rough_draft>` delimiters so meta-prompts are edited as data rather than executed as instructions. Enforces 8,000-char input cap, 12,000-char output cap, 15s `HttpOptions` timeout, and model-aware `ThinkingConfig`. |
+| **Gated Undo** | [undo.py](src/prompt_enhancer/undo.py) | Volatile single-slot memory store cleared on exit. Requires matching `(hwnd, pid)` and exact normalized refined-text match before restoring the original draft. |
+| **Design System & DWM Chrome** | [theme.py](src/prompt_enhancer/theme.py), [ui.py](src/prompt_enhancer/ui.py), [dashboard.py](src/prompt_enhancer/dashboard.py), [tray.py](src/prompt_enhancer/tray.py) | Centralized color/spacing/radius/typography tokens (`#141418` charcoal sidebar & Windows 11 `DWMWA_CAPTION_COLOR` titlebar framing `#000000` canvas), 4× supersampled canonical main logo shared across in-app UI, taskbar `.ico`, and system tray, plus `SW_SHOWNOACTIVATE` toasts that never steal focus. |
+| **Smart App Control–Safe Launch** | [launcher.py](src/prompt_enhancer/launcher.py) | Native Windows Start Menu & Desktop `.lnk` shortcuts stamped with `System.AppUserModel.ID` (`WindowsPromptEnhancer.DesktopApp`) targeting Authenticode-signed `pythonw.exe` alongside a Win32 single-instance mutex + wake event. |
+
+---
+
+## Phase 0 Empirical Benchmark Summary
+
+Before building the desktop loop, a 24-prompt benchmark dataset ([benchmark_dataset.json](spikes/benchmark_dataset.json): 12 General + 12 Coding/Antigravity prompts) was evaluated via `google-genai` ([full report](reports/phase0_benchmark_report.md)):
+
+- **Default Model:** `gemini-3.5-flash-lite` (`thinking_level: "minimal"`)
+- **Completion Rate:** **24 / 24** (`0.0%` failure rate)
+- **Latency:** **p50 = 2.8s**, **p95 = 3.8s**
+- **Coding 4-Section Compliance** (`Goal`, `Context`, `Constraints`, `Acceptance Criteria`): **12 / 12 (100%)**
+- **Estimated Cost:** **~$0.00012 / refinement** (~$0.003 total for all 24 prompts)
+
+---
+
+## Quick Start
+
+### 1. Prerequisites & Install (Windows 10/11, Python 3.11+)
 
 ```powershell
+git clone https://github.com/Abraaaaaar/Windows_Prompt_Enhancer.git
+cd Windows_Prompt_Enhancer
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 .venv\Scripts\python.exe -m pip install -e . --no-deps
 ```
 
-### 2. Get & Store Your Gemini API Key (BYOK)
+### 2. Configure Your BYOK Gemini API Key
 
 1. Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey).
-2. Either launch the utility directly (it opens the **First-Run Setup & Privacy Dialog** automatically) or store the key from PowerShell via Windows Credential Manager:
-   ```powershell
-   .venv\Scripts\python.exe -m spikes.credential_setup set
-   ```
-   Verify storage status at any time (never prints your key):
-   ```powershell
-   .venv\Scripts\python.exe -m spikes.credential_setup status
-   ```
+2. Launch the app — on first run it opens the **Setup & Privacy** dialog to accept external API transmission and store your key directly in **Windows Credential Manager** (or set it via CLI: `.venv\Scripts\python.exe -m spikes.credential_setup set`).
 
-### 3. Run the Utility
+### 3. Launch & Install Shortcuts (Smart App Control Safe)
 
+Launch windowless directly:
 ```powershell
-.venv\Scripts\python.exe -m prompt_enhancer
+.venv\Scripts\pythonw.exe -m prompt_enhancer
 ```
 
-Optional flags:
-- `--setup`: Re-open the privacy & Windows Credential Manager key dialog.
-- `--config <path>`: Use a custom non-secret `config.json` path.
-- `--print-config`: Print the active non-secret configuration and exit.
-- `--install-launcher`: Install or update the Windows Start Menu shortcut bound to the activation hotkey (`Ctrl + Alt + O` by default).
-- `--desktop-shortcut`: Also install/remove a Desktop icon alongside `--install-launcher` / `--uninstall-launcher`.
-- `--uninstall-launcher`: Remove the Windows Start Menu activation shortcut.
-- `--minimized`: Start minimized in the Windows system tray without opening the Dashboard window.
-- `--no-tray`: Run without the Windows system tray icon.
-
-## Desktop Dashboard App (CustomTkinter + System Tray)
-
-Launching the app opens the modern dark **Windows Prompt Enhancer Dashboard** (closing the window minimizes cleanly to the System Tray while hotkeys keep running):
-
-- **Model & Stats:** Switch Gemini models (plus live **Refresh Models** from your API key), tune **Creativity (Temperature)** and **Thinking Level**, and view in-memory **Session Stats** (refinements, average latency, tokens, estimated USD cost).
-- **Modes & Prompts:** Edit General and Coding system prompts or **create custom modes** with their own global hotkeys.
-- **Hotkeys & Settings:** Visually customize all global hotkeys, backend (`pynput` / `keyboard`), toast position, timeout, and length limits with **instant live hot-reload** (no restart needed).
-- **Safety & System:** Manage your BYOK API key in Windows Credential Manager, edit the opt-in `Ctrl+A` app allowlist, and install/remove Smart App Control–safe Start Menu & Desktop shortcuts.
-
-## System Tray & Standalone `.exe` Packaging (Phase 3)
-
-- **System Tray (`pystray`):** Displays a live status icon (`Active`, `Refining...`, `Paused`) with a right-click menu to **Pause/Resume**, open **API Key & Privacy Setup**, open `config.json`, toggle the **Start Menu Activation Hotkey (`Ctrl + Alt + O`)**, or **Quit**.
-- **Standalone Windows Executable (`PyInstaller`):**
-  ```powershell
-  .venv\Scripts\python.exe scripts\build_exe.py
-  ```
-  Produces a windowless single-file `dist\WindowsPromptEnhancer.exe` (pass `--onedir` for faster cold-start directory bundle).
-- **Windows 11 Smart App Control Note:** PyInstaller builds unsigned `.exe` binaries unless you sign them with a trusted Authenticode / Azure Trusted Signing certificate, so Windows 11 Smart App Control will block an unsigned `WindowsPromptEnhancer.exe`. **Do not disable Smart App Control.** Instead, install the native Start Menu + Desktop shortcuts targeting the Authenticode-signed `.venv\Scripts\pythonw.exe` runtime (windowless, custom app icon, full system tray + `Ctrl + Alt + O` launch hotkey):
-  ```powershell
-  .venv\Scripts\python.exe -m prompt_enhancer --install-launcher --desktop-shortcut
-  ```
-
-## Opt-In Per-Application Whole-Field Selection (`Ctrl+A`)
-
-Automatic whole-field selection is **disabled by default** (`"auto_select_enabled": false`, `"auto_select_allowlist": []`). To opt in for a specific, verified single-field app only when nothing is highlighted, set both fields in `config.json`:
-```json
-"auto_select_enabled": true,
-"auto_select_allowlist": ["notepad.exe"]
+Or install Start Menu (`Ctrl + Alt + O` launch hotkey) + Desktop shortcuts with the custom app icon and unified Windows Taskbar `AppUserModelID` (runs cleanly under Windows 11 Smart App Control via PSF-signed `pythonw.exe` — **do not disable Smart App Control**):
+```powershell
+.venv\Scripts\python.exe -m prompt_enhancer --install-launcher --desktop-shortcut
 ```
-Explicit highlighted text always takes precedence, non-allowlisted apps never receive `Ctrl+A`, and gated Undo never emits `Ctrl+A`.
 
-## Default Hotkeys (Configurable)
+Optional CLI flags:
+- `--minimized` — Start minimized in the Windows System Tray without opening the Dashboard.
+- `--setup` — Re-open the privacy & Windows Credential Manager setup dialog.
+- `--config <path>` — Use a custom non-secret `config.json` path.
+- `--print-config` — Print active non-secret configuration JSON and exit.
+- `--no-tray` — Run without the Windows System Tray icon.
+- `--uninstall-launcher [--desktop-shortcut]` — Remove installed Start Menu / Desktop shortcuts.
+
+---
+
+## Default Hotkeys (All Configurable & Hot-Reloadable)
 
 | Action | Default Hotkey | Behavior |
 | --- | --- | --- |
@@ -92,54 +179,70 @@ Explicit highlighted text always takes precedence, non-allowlisted apps never re
 | **Coding / Antigravity Mode** | `Ctrl + Alt + C` | Structures draft into **Goal**, **Context**, **Constraints**, and **Acceptance Criteria**. |
 | **Gated Undo** | `Ctrl + Alt + Z` | Highlight the pasted refined prompt in the original window to restore your original draft. |
 | **Pause / Resume** | `Ctrl + Alt + X` | Temporarily suppresses refinement & undo hotkeys. |
-| **Activate / Turn On** | `Ctrl + Alt + O` | Resumes a paused instance or confirms the utility is active (single-instance safe). When `--install-launcher` is enabled (Phase 3 / opt-in), also launches silently from a stopped state via Windows Start Menu shortcut. |
-| **Exit** | `Ctrl + Alt + Q` | Clears in-memory undo state, unregisters hotkeys, and exits cleanly. |
+| **Activate / Turn On** | `Ctrl + Alt + O` | Resumes a paused instance or launches silently via the Start Menu shortcut when stopped. |
+| **Quit App** | `Ctrl + Alt + Q` | Clears in-memory undo state, stops hotkeys & tray icon, and exits cleanly. |
 
-## Configuration (`config.json`)
+*Custom prompt modes created in the **Modes & Prompts** tab can also define their own global hotkeys.*
 
-Default path: `%APPDATA%\WindowsPromptEnhancer\config.json` (auto-created on first run, strictly non-secret).
+---
 
-Key settings you can customize without editing Python code:
-- `model`: Default `"gemini-3.5-flash-lite"` (validated in Phase 0: 24/24 pass, p50 2.8s, ~\$0.00012/prompt).
-- `thinking_level`: `"minimal"` (default for low latency), `"low"`, `"medium"`, `"high"`, or `"default"`.
-- `hotkey_backend`: `"pynput"` (default) or `"keyboard"`.
-- `hotkeys`: Customize any of the six shortcuts (`general_mode`, `coding_mode`, `undo`, `pause_toggle`, `activate_app`, `exit_app`).
-- `register_launcher_shortcut`: `false` (default for MVP — OS Start Menu shortcut auto-sync is deferred to Phase 3 packaging; opt in anytime via `--install-launcher` or set to `true`).
-- `modes`: Edit or extend system prompt templates.
-- `request_timeout_seconds` (`15.0`), `max_input_length` (`8000`), `max_output_length` (`12000`).
-- `toast_position`: `"cursor"` (default) or `"corner"`.
+## Repository Structure
 
-## Supported Application Matrix & Known Limitations
-
-Compatibility is bounded strictly to explicitly verified Windows applications rather than claiming universal app coverage:
-
-| Target App | Standard Privilege | Elevated (Admin) | Notes / Observed Native `Ctrl+Z` |
-| --- | --- | --- | --- |
-| Notepad (`notepad.exe`) | Verify locally | Blocked if utility is standard | Classic edit control; test native `Ctrl+Z` per Windows 11 build. |
-| VS Code (`Code.exe`) | Verify locally | Blocked if utility is standard | Chromium/Electron; verify selection & `Ctrl+Z` undo step. |
-| Google Chrome (`chrome.exe`) | Verify locally | Blocked if utility is standard | Web textareas & contenteditable fields vary on `Ctrl+Z`. |
-| Discord (`Discord.exe`) | Verify locally | Blocked if utility is standard | Electron rich input; verify paste & undo behavior. |
-| Slack (`slack.exe`) | Verify locally | Blocked if utility is standard | Electron rich input; verify paste & undo behavior. |
-| Google Antigravity (`Antigravity.exe`) | Verify locally | Blocked if utility is standard | Verified window capture in Phase 0 (`Chrome_WidgetWin_1`). |
-
-### Known Windows Limitations
-- **Elevated (Administrator) Target Windows (UIPI):** Windows blocks a standard-privilege process from injecting `Ctrl+C`/`Ctrl+V` into an elevated window. The utility explicitly detects this mismatch and shows an error toast instead of failing silently.
-- **Third-Party Clipboard Managers:** Transient writes set `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory=0`, and `CanUploadToCloudClipboard=0`. Non-compliant third-party clipboard managers that ignore Windows exclusion metadata may still record transient writes.
-- **Native `Ctrl+Z`:** Treated as observed per-app behavior, not a guarantee; use gated `Ctrl + Alt + Z` (with the refined text highlighted) for verified restoration.
-
-## Running Tests & Phase 0 Validation Harnesses
-
-```powershell
-# Run full automated Phase 0 + Phase 1 + Phase 2 test suite
-.venv\Scripts\python.exe -m pytest -v
-
-# Phase 0 standalone harnesses
-.venv\Scripts\python.exe -m spikes.clipboard_harness --self-test
-.venv\Scripts\python.exe -m spikes.hotkey_privilege_harness --interactive --backend pynput
-.venv\Scripts\python.exe -m spikes.prompt_benchmark --model gemini-3.5-flash-lite --thinking-level minimal
+```text
+Windows_Prompt_Enhancer/
+├── docs/
+│   └── dashboard-home.png          # Home Dashboard screenshot
+├── reports/
+│   └── phase0_benchmark_report.md  # 24-prompt Gemini Flash benchmark metrics
+├── scripts/
+│   ├── build_exe.py                # Reproducible PyInstaller packaging script
+│   └── entry_point.py              # Frozen executable entrypoint
+├── spikes/                         # Phase 0 standalone risk-validation harnesses
+│   ├── benchmark_dataset.json
+│   ├── clipboard_harness.py
+│   ├── credential_setup.py
+│   ├── hotkey_privilege_harness.py
+│   └── prompt_benchmark.py
+├── src/prompt_enhancer/            # Main application package
+│   ├── app.py                      # Lifecycle orchestrator, hot-reload & CLI
+│   ├── clipboard.py                # Transactional sequence-tracked Win32 clipboard
+│   ├── config.py                   # Non-secret JSON config & mode registry
+│   ├── credentials.py              # Windows Credential Manager & redacting logger
+│   ├── dashboard.py                # CustomTkinter dark Dashboard GUI
+│   ├── hotkeys.py                  # pynput / keyboard global hotkey backends
+│   ├── launcher.py                 # Start Menu/Desktop .lnk, AppUserModelID & mutex
+│   ├── llm_client.py               # google-genai client & <rough_draft> wrapping
+│   ├── pipeline.py                 # Focus-verified refinement & gated undo state machine
+│   ├── stats.py                    # Volatile in-memory session telemetry
+│   ├── theme.py                    # Centralized design tokens & Win11 DWM helpers
+│   ├── tray.py                     # pystray controller & 4x supersampled icon/ICO
+│   ├── ui.py                       # Non-focus-stealing toast, setup & fallback dialogs
+│   ├── undo.py                     # Volatile one-level gated undo manager
+│   └── window_inspector.py         # Active window, UIPI elevation & stepped SendInput
+└── tests/
+    ├── test_phase0_spikes.py
+    ├── test_phase1_phase2.py
+    └── test_phase3.py
 ```
 
-## Future / Out of Scope
+---
 
-- Windows auto-start on login and offline local LLM fallbacks.
-- Multi-provider LLM switching and custom creativity presets.
+## Testing & Standalone Packaging
+
+```powershell
+# Run full automated test suite (Phases 0-3, including real Win32 & Tk UI checks)
+.venv\Scripts\python.exe -m pytest -v
+
+# Optional: build standalone Windows executable (requires code signing for Smart App Control)
+.venv\Scripts\python.exe scripts\build_exe.py
+```
+
+### Privacy & Known Windows Limitations
+- **External API Transmission:** Only explicitly selected text submitted via a refinement hotkey is sent over HTTPS to Google's Gemini API using your BYOK key. Do not submit passwords, secrets, or restricted confidential data.
+- **Elevated (Administrator) Target Windows (UIPI):** Windows blocks a standard-privilege process from injecting `Ctrl+C`/`Ctrl+V` into an elevated window. The utility detects this mismatch explicitly and displays an error toast rather than failing silently.
+- **Third-Party Clipboard Managers:** Transient writes attach Windows Clipboard History & Cloud Sync exclusion flags; non-compliant third-party clipboard tools may still observe transient clipboard updates.
+- **Native `Ctrl+Z`:** Per-app native undo behavior varies across editors; use gated `Ctrl + Alt + Z` (with the refined prompt selected in the original window) for verified restoration.
+
+## License
+
+Released under the [MIT License](LICENSE).

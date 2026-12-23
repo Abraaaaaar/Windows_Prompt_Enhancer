@@ -399,3 +399,105 @@ def test_taskbar_app_user_model_id_set_on_process_and_shortcut(tmp_path: Path) -
         icon_path=ico_path,
     )
     assert read_launcher_shortcut_app_id(lnk_path) == APP_USER_MODEL_ID
+
+
+def test_design_system_tokens_and_colorref_conversion() -> None:
+    import re
+    from dataclasses import asdict
+    from prompt_enhancer.theme import (
+        COLORS,
+        PILL_STYLES,
+        RADIUS,
+        SEMANTIC_STYLES,
+        SPACING,
+        TYPOGRAPHY,
+        _hex_to_colorref,
+    )
+
+    hex_re = re.compile(r"^#[0-9A-Fa-f]{6}$")
+    for name, val in asdict(COLORS).items():
+        assert hex_re.match(val), f"Invalid hex color token {name}={val}"
+
+    assert COLORS.bg_canvas == "#000000"
+    assert COLORS.bg_sidebar == "#141418"
+    assert COLORS.bg_titlebar == "#141418"
+    assert COLORS.accent == "#FFFFFF"
+    assert COLORS.accent_text == "#000000"
+    assert _hex_to_colorref("#000000") == 0x00000000
+    assert _hex_to_colorref("#4F8CFF") == 0x00FF8C4F
+
+    from prompt_enhancer.tray import create_main_logo_image
+
+    assert create_main_logo_image(64).tobytes() == create_tray_icon_image("active", 64).tobytes()
+    assert set(SEMANTIC_STYLES.keys()) == {"info", "success", "warning", "error"}
+    assert set(PILL_STYLES.keys()) == {"active", "refining", "paused", "error"}
+    assert SPACING.xs < SPACING.sm < SPACING.md < SPACING.lg < SPACING.xl < SPACING.xxl
+    assert RADIUS.xs < RADIUS.sm < RADIUS.md < RADIUS.lg < RADIUS.pill
+    assert TYPOGRAPHY.sans_family == "Segoe UI"
+    assert TYPOGRAPHY.mono_family == "Consolas"
+
+
+def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path) -> None:
+    """Build every real CustomTkinter/Tk UI surface to catch widget attribute errors."""
+    from prompt_enhancer.dashboard import DashboardWindow
+    from prompt_enhancer.stats import SessionStats
+    from prompt_enhancer.ui import TkStatusPresenter
+
+    class FakeCredMgr:
+        def has_api_key(self) -> bool:
+            return True
+
+        def set_api_key(self, _k: str) -> None:
+            pass
+
+        def delete_api_key(self) -> bool:
+            return True
+
+    ico_path = save_app_ico(tmp_path / "ui_smoke.ico")
+    presenter = TkStatusPresenter(icon_path=ico_path)
+    try:
+        # 1. Floating toasts (Refining pulse + Done)
+        presenter._render_toast("Refining (General Mode)...", level="info", duration_ms=0)
+        presenter._render_toast("Done", level="success", duration_ms=1000)
+        presenter._destroy_toast()
+
+        # 2. Manual-insertion fallback dialog
+        presenter._render_fallback_dialog("Window focus changed.", "Sample refined prompt.")
+
+        # 3. Full 4-tab Dashboard window
+        cfg = AppConfig(privacy_notice_accepted=True)
+        stats = SessionStats()
+        stats.record_success(latency_ms=850.0, prompt_tokens=100, output_tokens=50)
+        state_box = {"val": "IDLE"}
+        dash = DashboardWindow(
+            root=presenter.root,
+            config=cfg,
+            config_path=tmp_path / "config.json",
+            credential_manager=FakeCredMgr(),  # type: ignore[arg-type]
+            session_stats=stats,
+            get_pipeline_state=lambda: state_box["val"],
+            on_apply_config=lambda _c: None,
+            on_toggle_pause=lambda: None,
+            on_list_models=lambda: ["gemini-3.5-flash-lite"],
+            on_open_config_file=lambda: None,
+            on_install_shortcuts=lambda _d: "OK",
+            on_uninstall_shortcuts=lambda _d: "OK",
+            is_start_menu_installed=lambda: False,
+            is_desktop_installed=lambda: False,
+            on_quit=lambda: None,
+            icon_path=ico_path,
+        )
+        dash._build_window()
+        dash._sync_from_config()
+        for tab_id in ("model", "modes", "hotkeys", "safety"):
+            dash._select_tab(tab_id)
+        for st in ("IDLE", "REFINING", "PAUSED"):
+            state_box["val"] = st
+            dash._refresh_live_metrics()
+        dash.destroy()
+    finally:
+        presenter._destroy_toast()
+        try:
+            presenter.root.destroy()
+        except Exception:
+            pass
