@@ -1,7 +1,7 @@
 # Windows Prompt Enhancer
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![Platform Windows 11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)](#quick-start)
+[![Platform Windows 11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)](#download--installation)
 [![Google GenAI SDK](https://img.shields.io/badge/LLM-google--genai%20(Gemini%20Flash)-111115?style=flat-square)](https://ai.google.dev/)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](LICENSE)
 
@@ -22,6 +22,45 @@ A lightweight, privacy-first Windows desktop utility in Python that transforms e
 - **Gated One-Level In-Memory Undo (`Ctrl + Alt + Z`):** Stored strictly in volatile RAM (never written to disk) and only restores your original draft when the original window is focused and the selected text matches the refined output.
 - **BYOK Security via Windows Credential Manager:** Your Gemini API key is stored exclusively in Windows Credential Manager (`WinVaultKeyring`). Plaintext `.env` keys, secret fields in `config.json`, keystroke logging, and prompt disk logs are prohibited.
 - **Modern Dark Desktop Dashboard + System Tray:** Sleek total-black `#000000` workspace framed by `#141418` charcoal chrome, live in-memory session stats, model/temperature/thinking controls, custom prompt modes with custom hotkeys, instant live hot-reload, and a non-focus-stealing (`SW_SHOWNOACTIVATE`) floating status toast.
+
+---
+
+## Download & Installation
+
+**What you need:** Windows 10/11, [Python 3.11+](https://www.python.org/downloads/) *(check **"Add python.exe to PATH"** when installing)*, and a free [Google Gemini API key](https://aistudio.google.com/apikey).
+
+### 1. Download the App
+- **Option A — Git:**
+  ```powershell
+  git clone https://github.com/Abraaaaaar/Windows_Prompt_Enhancer.git
+  cd Windows_Prompt_Enhancer
+  ```
+- **Option B — ZIP:** Click **Code → Download ZIP** at the top of this page, extract the folder, and open **PowerShell** inside it.
+
+### 2. Install Dependencies (One-Time Setup)
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip install -e . --no-deps
+```
+
+### 3. Launch & Enter Your API Key
+```powershell
+.venv\Scripts\pythonw.exe -m prompt_enhancer
+```
+On first launch, check the privacy notice and paste your Gemini API key — it is saved securely in **Windows Credential Manager** (never in a plaintext file).
+
+### 4. Add Desktop, Start Menu & Taskbar Shortcut *(Optional)*
+```powershell
+.venv\Scripts\python.exe -m prompt_enhancer --install-launcher --desktop-shortcut
+```
+- Creates a windowless **Windows Prompt Enhancer** app icon on your Desktop and Start Menu (right-click it → **Pin to taskbar**).
+- Binds **`Ctrl + Alt + O`** to launch or wake the app anytime, while staying 100% compatible with **Windows 11 Smart App Control**.
+
+### Quick Usage
+1. Highlight any rough text in Notepad, VS Code, Chrome, Discord, Slack, or Antigravity.
+2. Press **`Ctrl + Alt + P`** (General Mode) or **`Ctrl + Alt + C`** (Coding Mode).
+3. Wait ~1–3 seconds — your text is refined in place while your previous clipboard is safely preserved.
 
 ---
 
@@ -132,45 +171,6 @@ Before building the desktop loop, a 24-prompt benchmark dataset ([benchmark_data
 
 ---
 
-## Quick Start
-
-### 1. Prerequisites & Install (Windows 10/11, Python 3.11+)
-
-```powershell
-git clone https://github.com/Abraaaaaar/Windows_Prompt_Enhancer.git
-cd Windows_Prompt_Enhancer
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m pip install -e . --no-deps
-```
-
-### 2. Configure Your BYOK Gemini API Key
-
-1. Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey).
-2. Launch the app — on first run it opens the **Setup & Privacy** dialog to accept external API transmission and store your key directly in **Windows Credential Manager** (or set it via CLI: `.venv\Scripts\python.exe -m spikes.credential_setup set`).
-
-### 3. Launch & Install Shortcuts (Smart App Control Safe)
-
-Launch windowless directly:
-```powershell
-.venv\Scripts\pythonw.exe -m prompt_enhancer
-```
-
-Or install Start Menu (`Ctrl + Alt + O` launch hotkey) + Desktop shortcuts with the custom app icon and unified Windows Taskbar `AppUserModelID` (runs cleanly under Windows 11 Smart App Control via PSF-signed `pythonw.exe` — **do not disable Smart App Control**):
-```powershell
-.venv\Scripts\python.exe -m prompt_enhancer --install-launcher --desktop-shortcut
-```
-
-Optional CLI flags:
-- `--minimized` — Start minimized in the Windows System Tray without opening the Dashboard.
-- `--setup` — Re-open the privacy & Windows Credential Manager setup dialog.
-- `--config <path>` — Use a custom non-secret `config.json` path.
-- `--print-config` — Print active non-secret configuration JSON and exit.
-- `--no-tray` — Run without the Windows System Tray icon.
-- `--uninstall-launcher [--desktop-shortcut]` — Remove installed Start Menu / Desktop shortcuts.
-
----
-
 ## Default Hotkeys (All Configurable & Hot-Reloadable)
 
 | Action | Default Hotkey | Behavior |
@@ -183,6 +183,18 @@ Optional CLI flags:
 | **Quit App** | `Ctrl + Alt + Q` | Clears in-memory undo state, stops hotkeys & tray icon, and exits cleanly. |
 
 *Custom prompt modes created in the **Modes & Prompts** tab can also define their own global hotkeys.*
+
+<details>
+<summary><strong>Optional CLI Flags</strong></summary>
+
+- `--minimized` — Start minimized in the Windows System Tray without opening the Dashboard.
+- `--setup` — Re-open the privacy & Windows Credential Manager setup dialog.
+- `--config <path>` — Use a custom non-secret `config.json` path.
+- `--print-config` — Print active non-secret configuration JSON and exit.
+- `--no-tray` — Run without the Windows System Tray icon.
+- `--uninstall-launcher --desktop-shortcut` — Remove installed Start Menu and Desktop shortcuts.
+
+</details>
 
 ---
 
