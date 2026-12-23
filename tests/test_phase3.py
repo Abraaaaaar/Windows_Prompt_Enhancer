@@ -228,13 +228,25 @@ def test_launcher_resolves_frozen_exe_vs_python_source(tmp_path: Path) -> None:
     assert f'--config "{cfg_path}"' == exe_args2
 
     lnk_path = tmp_path / "Frozen.lnk"
+    ico_path = save_app_ico(tmp_path / "custom.ico")
     install_launcher_shortcut(
         hotkey_combo="ctrl+alt+o",
         shortcut_path=lnk_path,
         pythonw_path=fake_exe,
         frozen=True,
+        icon_path=ico_path,
     )
     assert read_launcher_shortcut_hotkey(lnk_path) == parse_windows_shortcut_hotkey("ctrl+alt+o")
+
+    # Desktop shortcut variant (no duplicate hotkey, custom icon)
+    desk_lnk = tmp_path / "Desktop.lnk"
+    install_launcher_shortcut(
+        hotkey_combo=None,
+        shortcut_path=desk_lnk,
+        icon_path=ico_path,
+    )
+    assert desk_lnk.exists()
+    assert read_launcher_shortcut_hotkey(desk_lnk) == 0
 
 
 def test_pyinstaller_build_command_contains_required_hidden_imports(tmp_path: Path) -> None:

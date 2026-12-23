@@ -125,16 +125,30 @@ def is_launcher_shortcut_installed(shortcut_path: Optional[Path] = None) -> bool
     return lnk_path.exists()
 
 
+def default_icon_path() -> Path:
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "WindowsPromptEnhancer" / "app.ico"
+    return Path.home() / ".windows_prompt_enhancer" / "app.ico"
+
+
+def default_desktop_shortcut_path() -> Path:
+    userprofile = os.environ.get("USERPROFILE")
+    base = Path(userprofile) if userprofile else Path.home()
+    return base / "Desktop" / DEFAULT_SHORTCUT_NAME
+
+
 def install_launcher_shortcut(
-    hotkey_combo: str,
+    hotkey_combo: Optional[str],
     config_path: Optional[Path] = None,
     shortcut_path: Optional[Path] = None,
     pythonw_path: Optional[Path] = None,
     working_dir: Optional[Path] = None,
     frozen: Optional[bool] = None,
+    icon_path: Optional[Path] = None,
 ) -> Path:
-    """Create or update the Windows Start Menu `.lnk` shortcut with the activation hotkey."""
-    hotkey_word = parse_windows_shortcut_hotkey(hotkey_combo)
+    """Create or update a Windows `.lnk` shortcut (with custom icon and optional hotkey)."""
+    hotkey_word = parse_windows_shortcut_hotkey(hotkey_combo) if hotkey_combo else 0
     lnk_path = shortcut_path or default_shortcut_path()
     lnk_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -144,6 +158,15 @@ def install_launcher_shortcut(
         frozen=frozen,
     )
     work_dir = working_dir or (target_exe.parent if bool(getattr(sys, "frozen", False)) else Path.cwd())
+
+    resolved_icon = icon_path
+    if resolved_icon is None:
+        try:
+            from prompt_enhancer.tray import save_app_ico
+
+            resolved_icon = save_app_ico(default_icon_path())
+        except Exception:
+            resolved_icon = None
 
     pythoncom.CoInitialize()
     try:
@@ -156,8 +179,16 @@ def install_launcher_shortcut(
         link.SetPath(str(target_exe))
         link.SetArguments(args)
         link.SetWorkingDirectory(str(work_dir))
-        link.SetDescription(f"Windows Prompt Enhancer (Activation Hotkey: {hotkey_combo})")
-        link.SetHotkey(hotkey_word)
+        desc = (
+            f"Windows Prompt Enhancer (Activation Hotkey: {hotkey_combo})"
+            if hotkey_combo
+            else "Windows Prompt Enhancer"
+        )
+        link.SetDescription(desc)
+        if hotkey_word:
+            link.SetHotkey(hotkey_word)
+        if resolved_icon is not None and resolved_icon.exists():
+            link.SetIconLocation(str(resolved_icon), 0)
 
         persist = link.QueryInterface(pythoncom.IID_IPersistFile)
         persist.Save(str(lnk_path), 0)

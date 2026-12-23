@@ -58,7 +58,11 @@ Optional flags:
   ```powershell
   .venv\Scripts\python.exe scripts\build_exe.py
   ```
-  Produces a windowless single-file `dist\WindowsPromptEnhancer.exe` (pass `--onedir` for faster cold-start directory bundle). When launched as a packaged `.exe`, installing the Start Menu activation shortcut automatically targets `WindowsPromptEnhancer.exe` directly.
+  Produces a windowless single-file `dist\WindowsPromptEnhancer.exe` (pass `--onedir` for faster cold-start directory bundle).
+- **Windows 11 Smart App Control Note:** PyInstaller builds unsigned `.exe` binaries unless you sign them with a trusted Authenticode / Azure Trusted Signing certificate, so Windows 11 Smart App Control will block an unsigned `WindowsPromptEnhancer.exe`. **Do not disable Smart App Control.** Instead, install the native Start Menu + Desktop shortcuts targeting the Authenticode-signed `.venv\Scripts\pythonw.exe` runtime (windowless, custom app icon, full system tray + `Ctrl + Alt + O` launch hotkey):
+  ```powershell
+  .venv\Scripts\python.exe -m prompt_enhancer --install-launcher --desktop-shortcut
+  ```
 
 ## Opt-In Per-Application Whole-Field Selection (`Ctrl+A`)
 

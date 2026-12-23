@@ -16,6 +16,7 @@ from prompt_enhancer.credentials import CredentialManager, configure_safe_loggin
 from prompt_enhancer.hotkeys import create_hotkey_backend
 from prompt_enhancer.launcher import (
     SingleInstanceGuard,
+    default_desktop_shortcut_path,
     install_launcher_shortcut,
     is_launcher_shortcut_installed,
     uninstall_launcher_shortcut,
@@ -276,12 +277,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--install-launcher",
         action="store_true",
-        help="Install/update the Windows Start Menu shortcut bound to the activation hotkey.",
+        help="Install/update the Smart App Control-safe Windows Start Menu shortcut (bound to activation hotkey).",
+    )
+    parser.add_argument(
+        "--desktop-shortcut",
+        action="store_true",
+        help="Also create/remove a Desktop shortcut alongside --install-launcher / --uninstall-launcher.",
     )
     parser.add_argument(
         "--uninstall-launcher",
         action="store_true",
-        help="Remove the Windows Start Menu activation shortcut and exit.",
+        help="Remove the Windows Start Menu (and optional Desktop) activation shortcut and exit.",
     )
     parser.add_argument(
         "--no-tray",
@@ -303,13 +309,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             config_path=args.config,
         )
         print(
-            f"Installed Windows activation shortcut ({config.hotkeys.activate_app}) at:\n{lnk_path}"
+            f"Installed Start Menu shortcut ({config.hotkeys.activate_app}) at:\n  {lnk_path}"
         )
+        if args.desktop_shortcut:
+            desk_path = install_launcher_shortcut(
+                hotkey_combo=None,
+                config_path=args.config,
+                shortcut_path=default_desktop_shortcut_path(),
+            )
+            print(f"Installed Desktop shortcut at:\n  {desk_path}")
         return 0
 
     if args.uninstall_launcher:
         removed = uninstall_launcher_shortcut()
-        print("Removed Windows activation shortcut." if removed else "No launcher shortcut found.")
+        print("Removed Start Menu shortcut." if removed else "No Start Menu shortcut found.")
+        if args.desktop_shortcut:
+            desk_removed = uninstall_launcher_shortcut(default_desktop_shortcut_path())
+            if desk_removed:
+                print("Removed Desktop shortcut.")
         return 0
 
     app = PromptEnhancerApp(
