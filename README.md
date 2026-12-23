@@ -257,4 +257,4 @@ Windows_Prompt_Enhancer/
 
 ## License
 
-This project is licensed under the Private License — see the LICENSE file for details.
+This project is licensed under the **Private License** — see the [LICENSE](./LICENSE) file for details.
