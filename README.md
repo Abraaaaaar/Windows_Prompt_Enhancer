@@ -257,4 +257,4 @@ Windows_Prompt_Enhancer/
 
 ## License
 
-Released under the [MIT License](LICENSE).
+This project is licensed under the Private License — see the LICENSE file for details.
