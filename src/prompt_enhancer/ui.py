@@ -11,6 +11,7 @@ Design invariants:
 from __future__ import annotations
 
 import ctypes
+from pathlib import Path
 import queue
 import tkinter as tk
 from tkinter import scrolledtext
@@ -20,10 +21,21 @@ import win32gui
 
 from prompt_enhancer.config import AppConfig
 from prompt_enhancer.credentials import PRIVACY_NOTICE_TEXT, CredentialManager
+from prompt_enhancer.launcher import set_process_app_user_model_id
 
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
 WS_EX_TOOLWINDOW = 0x00000080
+
+WM_SETICON = 0x0080
+ICON_SMALL = 0
+ICON_BIG = 1
+IMAGE_ICON = 1
+LR_LOADFROMFILE = 0x0010
+SM_CXICON = 11
+SM_CYICON = 12
+SM_CXSMICON = 49
+SM_CYSMICON = 50
 
 _TOAST_COLORS = {
     "info": ("#1E293B", "#38BDF8", "#F8FAFC"),
@@ -60,6 +72,62 @@ def _apply_no_activate_style(window: tk.Toplevel) -> None:
         pass
 
 
+def apply_window_icon(
+    window: tk.Misc,
+    icon_path: Optional[Path],
+    is_root: bool = False,
+) -> None:
+    """Apply `.ico` to a Tk/CustomTkinter window for Titlebar, Alt+Tab, and Taskbar.
+
+    Defeats CustomTkinter's 200ms delayed default-icon overwrite on CTkToplevel
+    and sends Win32 WM_SETICON (ICON_BIG + ICON_SMALL) directly to the top-level HWND.
+    """
+    if icon_path is None or not icon_path.exists():
+        return
+    ico_str = str(icon_path)
+
+    def _apply_once() -> None:
+        try:
+            if not window.winfo_exists():
+                return
+        except Exception:
+            return
+
+        try:
+            if is_root:
+                window.iconbitmap(default=ico_str)  # type: ignore[attr-defined]
+            else:
+                window.wm_iconbitmap(ico_str)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+        try:
+            window.update_idletasks()
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(window.winfo_id()) or window.winfo_id()
+            cx_big = user32.GetSystemMetrics(SM_CXICON) or 32
+            cy_big = user32.GetSystemMetrics(SM_CYICON) or 32
+            cx_sm = user32.GetSystemMetrics(SM_CXSMICON) or 16
+            cy_sm = user32.GetSystemMetrics(SM_CYSMICON) or 16
+
+            user32.LoadImageW.restype = ctypes.c_void_p
+            h_big = user32.LoadImageW(None, ico_str, IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
+            h_sm = user32.LoadImageW(None, ico_str, IMAGE_ICON, cx_sm, cy_sm, LR_LOADFROMFILE)
+            if h_big:
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, h_big)
+            if h_sm:
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_sm)
+        except Exception:
+            pass
+
+    _apply_once()
+    # CustomTkinter schedules an internal after(200, ...) that resets CTkToplevel icons.
+    try:
+        window.after(260, _apply_once)
+    except Exception:
+        pass
+
+
 class TkStatusPresenter:
     """Main-thread Tkinter presenter implementing non-intrusive toasts & fallback UI."""
 
@@ -67,9 +135,12 @@ class TkStatusPresenter:
         self,
         toast_position: str = "cursor",
         on_copy_fallback: Optional[Callable[[str], None]] = None,
+        icon_path: Optional[Path] = None,
     ) -> None:
+        set_process_app_user_model_id()
         self.toast_position = toast_position
         self._on_copy_fallback = on_copy_fallback
+        self._icon_path = icon_path
         self._queue: "queue.Queue[tuple[str, tuple]]" = queue.Queue()
         try:
             import customtkinter as ctk
@@ -81,6 +152,7 @@ class TkStatusPresenter:
             self._root = tk.Tk()
         self._root.withdraw()
         self._root.title("Windows Prompt Enhancer")
+        apply_window_icon(self._root, self._icon_path, is_root=True)
         self._toast_win: Optional[tk.Toplevel] = None
         self._toast_after_id: Optional[str] = None
         self._stopped = False
@@ -112,6 +184,7 @@ class TkStatusPresenter:
         dialog.resizable(False, False)
         dialog.configure(bg="#0F172A")
         dialog.attributes("-topmost", True)
+        apply_window_icon(dialog, self._icon_path)
 
         frame = tk.Frame(dialog, bg="#0F172A", padx=20, pady=16)
         frame.pack(fill="both", expand=True)
@@ -357,6 +430,7 @@ class TkStatusPresenter:
         win.geometry("620x420")
         win.configure(bg="#0F172A")
         win.attributes("-topmost", True)
+        apply_window_icon(win, self._icon_path)
 
         frame = tk.Frame(win, bg="#0F172A", padx=16, pady=14)
         frame.pack(fill="both", expand=True)

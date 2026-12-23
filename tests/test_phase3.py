@@ -380,3 +380,22 @@ def test_llm_list_available_models_filters_non_text_models() -> None:
     )
     models = engine.list_available_models()
     assert models == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+
+
+def test_taskbar_app_user_model_id_set_on_process_and_shortcut(tmp_path: Path) -> None:
+    from prompt_enhancer.launcher import (
+        APP_USER_MODEL_ID,
+        read_launcher_shortcut_app_id,
+        set_process_app_user_model_id,
+    )
+
+    assert set_process_app_user_model_id(APP_USER_MODEL_ID) is True
+
+    lnk_path = tmp_path / "TaskbarPinned.lnk"
+    ico_path = save_app_ico(tmp_path / "taskbar.ico")
+    install_launcher_shortcut(
+        hotkey_combo="ctrl+alt+o",
+        shortcut_path=lnk_path,
+        icon_path=ico_path,
+    )
+    assert read_launcher_shortcut_app_id(lnk_path) == APP_USER_MODEL_ID

@@ -32,6 +32,7 @@ from prompt_enhancer.config import (
 )
 from prompt_enhancer.credentials import CredentialManager
 from prompt_enhancer.stats import SessionStats
+from prompt_enhancer.ui import apply_window_icon
 
 DEFAULT_MODEL_CHOICES = [
     "gemini-3.5-flash-lite",
@@ -139,6 +140,7 @@ class DashboardWindow:
         assert self._win is not None
         self._sync_from_config()
         self._win.deiconify()
+        apply_window_icon(self._win, self._icon_path)
         self._win.lift()
         self._win.focus_force()
         self._schedule_refresh()
@@ -175,11 +177,7 @@ class DashboardWindow:
         win.geometry("940x640")
         win.minsize(840, 560)
         win.configure(fg_color=_BG_DARK)
-        if self._icon_path is not None and self._icon_path.exists():
-            try:
-                win.iconbitmap(str(self._icon_path))
-            except Exception:
-                pass
+        apply_window_icon(win, self._icon_path)
         win.protocol("WM_DELETE_WINDOW", self.hide)
         self._win = win
 

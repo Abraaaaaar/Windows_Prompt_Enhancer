@@ -13,6 +13,7 @@ module pairs two zero-overhead native Windows mechanisms:
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import threading
@@ -23,17 +24,32 @@ import pythoncom
 import win32api
 import win32event
 import winerror
+from win32com.propsys import propsys, pscon
 from win32com.shell import shell, shellcon
 
 HOTKEYF_SHIFT = 0x01
 HOTKEYF_CONTROL = 0x02
 HOTKEYF_ALT = 0x04
 
+APP_USER_MODEL_ID = "WindowsPromptEnhancer.DesktopApp"
 DEFAULT_SHORTCUT_NAME = "Windows Prompt Enhancer.lnk"
 DEFAULT_MUTEX_NAME = "Local\\WindowsPromptEnhancer_SingleInstance_Mutex"
 DEFAULT_ACTIVATE_EVENT_NAME = "Local\\WindowsPromptEnhancer_Activate_Event"
 
 _FUNCTION_KEY_VK = {f"f{i}": 0x70 + (i - 1) for i in range(1, 13)}
+
+
+def set_process_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> bool:
+    """Bind the running Python process to an explicit Windows Taskbar AppUserModelID.
+
+    Must be called before creating any Tk/CustomTkinter windows so Windows groups
+    the running app under its own taskbar icon instead of generic `pythonw.exe`.
+    """
+    try:
+        hr = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+        return hr == 0
+    except Exception:
+        return False
 
 
 def parse_windows_shortcut_hotkey(combo: str) -> int:
@@ -190,6 +206,18 @@ def install_launcher_shortcut(
         if resolved_icon is not None and resolved_icon.exists():
             link.SetIconLocation(str(resolved_icon), 0)
 
+        # Stamp matching System.AppUserModel.ID so pinning the shortcut to the
+        # Windows Taskbar unifies the pinned icon with the running window.
+        try:
+            prop_store = link.QueryInterface(propsys.IID_IPropertyStore)
+            prop_store.SetValue(
+                pscon.PKEY_AppUserModel_ID,
+                propsys.PROPVARIANTType(APP_USER_MODEL_ID, pythoncom.VT_LPWSTR),
+            )
+            prop_store.Commit()
+        except Exception:
+            pass
+
         persist = link.QueryInterface(pythoncom.IID_IPersistFile)
         persist.Save(str(lnk_path), 0)
     finally:
@@ -218,6 +246,28 @@ def read_launcher_shortcut_hotkey(shortcut_path: Optional[Path] = None) -> Optio
         persist = link.QueryInterface(pythoncom.IID_IPersistFile)
         persist.Load(str(lnk_path), 0)
         return int(link.GetHotkey())
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def read_launcher_shortcut_app_id(shortcut_path: Optional[Path] = None) -> Optional[str]:
+    """Read System.AppUserModel.ID from an existing `.lnk` shortcut, or None."""
+    lnk_path = shortcut_path or default_shortcut_path()
+    if not lnk_path.exists():
+        return None
+    pythoncom.CoInitialize()
+    try:
+        link = pythoncom.CoCreateInstance(
+            shell.CLSID_ShellLink,
+            None,
+            pythoncom.CLSCTX_INPROC_SERVER,
+            shell.IID_IShellLink,
+        )
+        persist = link.QueryInterface(pythoncom.IID_IPersistFile)
+        persist.Load(str(lnk_path), 0)
+        prop_store = link.QueryInterface(propsys.IID_IPropertyStore)
+        val = prop_store.GetValue(pscon.PKEY_AppUserModel_ID).GetValue()
+        return str(val) if val else None
     finally:
         pythoncom.CoUninitialize()
 

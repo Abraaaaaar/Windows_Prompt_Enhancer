@@ -21,6 +21,7 @@ from prompt_enhancer.launcher import (
     default_icon_path,
     install_launcher_shortcut,
     is_launcher_shortcut_installed,
+    set_process_app_user_model_id,
     uninstall_launcher_shortcut,
 )
 from prompt_enhancer.llm_client import PromptEnhancementEngine
@@ -65,9 +66,17 @@ class PromptEnhancerApp:
             self.tray.update_state(state.value)
 
     def _init_ui_and_pipeline(self) -> None:
+        set_process_app_user_model_id()
+        ico_path: Optional[Path] = None
+        try:
+            ico_path = save_app_ico(default_icon_path())
+        except Exception:
+            ico_path = None
+
         self.presenter = TkStatusPresenter(
             toast_position=self.config.toast_position,
             on_copy_fallback=self._copy_fallback_text,
+            icon_path=ico_path,
         )
         self.pipeline = RefinementPipeline(
             config=self.config,
@@ -79,11 +88,6 @@ class PromptEnhancerApp:
             on_state_change=self._on_pipeline_state_change,
             session_stats=self.session_stats,
         )
-        ico_path: Optional[Path] = None
-        try:
-            ico_path = save_app_ico(default_icon_path())
-        except Exception:
-            ico_path = None
 
         self.dashboard = DashboardWindow(
             root=self.presenter.root,
