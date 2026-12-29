@@ -21,7 +21,7 @@ Agreed design direction: retain the focused prompt-enhancement utility, using Go
 
 #### UI 3 — Main-page text typography
 
-- [ ] Replace the code-like styling of the ordinary text labels in the shortcut reference strip (General, Coding, Undo, Pause) with clean modern sans-serif typography.
+- [ ] Replace the code-like styling of the ordinary main-page text, especially labels in the shortcut reference strip (General, Coding, Undo, Pause), with **Inter Regular (weight 400)**.
 - [ ] Keep keyboard combinations visually distinguishable, e.g. using compact keycaps or a restrained monospace treatment for shortcuts only.
 - [ ] Leave the typography of the left-sidebar navigation (Model & Stats, Modes & Prompts, Hotkeys & Settings, Safety & System) unchanged for now. Do not implicitly redesign these fonts as part of this item.
 
