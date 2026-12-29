@@ -14,14 +14,16 @@ Agreed design direction: retain the focused prompt-enhancement utility, using Go
 - [ ] Add carefully restrained frosted-glass/translucency effects, primarily for floating notifications, dialogs and navigation where feasible; prioritize readability and provide an opaque fallback if the platform cannot support blur.
 - [ ] No IDE, code editor or terminal features. Keep the existing app focused on refining prompts in place.
 
-#### UI 2 — Buttons and rectangular controls
+#### UI 2 — Buttons and rectangular controls (under consideration)
+
+> **Deferred:** The current buttons may already be suitable. Revisit with the owner and obtain approval before implementing this item; it is not an approved change.
 
 - [ ] Redesign the current rectangular buttons and boxes, particularly Save & Apply. Use modest rounded corners, balanced padding, subtle hover/focus feedback and a clear hierarchy between primary and secondary actions.
 - [ ] Keep controls compact and professional rather than using oversized pill shapes. Retain their existing functions and accessible contrast.
 
 #### UI 3 — Main-page text typography
 
-- [ ] Replace the code-like styling of the ordinary main-page text, especially labels in the shortcut reference strip (General, Coding, Undo, Pause), with **Inter Regular (weight 400)**.
+- [ ] Use **Inter Regular (weight 400)** for ordinary interface text throughout the main content area, including the General, Coding, Undo and Pause labels. Preserve appropriate distinct styling for actual code, technical identifiers and key combinations. Do not alter prompt content or code to change its typography.
 - [ ] Keep keyboard combinations visually distinguishable, e.g. using compact keycaps or a restrained monospace treatment for shortcuts only.
 - [ ] Leave the typography of the left-sidebar navigation (Model & Stats, Modes & Prompts, Hotkeys & Settings, Safety & System) unchanged for now. Do not implicitly redesign these fonts as part of this item.
 
@@ -29,6 +31,16 @@ Agreed design direction: retain the focused prompt-enhancement utility, using Go
 
 - [ ] Use **Inter Regular (weight 400)** as the chosen starting point for displayed numerical values, including refinements, average latency, session tokens, estimated cost and temperature.
 - [ ] Evaluate actual dashboard figures for legibility, spacing and hierarchy. Prefer tabular figures where supported to reduce distracting movement as values change. Keep numerical formatting and units intact.
+
+#### UI 5 — Progressive disclosure and concise interface copy
+
+- [ ] Remove redundant descriptions that repeat a heading or are unnecessary for routine use. Use concise, self-explanatory labels.
+- [ ] Move optional explanatory details into accessible information icons or contextual tooltips where appropriate (for example, the Temperature setting). Keep important privacy, safety and error notices visible; ensure help is accessible by keyboard as well as mouse.
+
+#### UI 6 — Compact shortcut reference
+
+- [ ] Replace the long text strip below the dashboard statistics with four compact groups: General, Coding, Undo and Pause. Use Inter Regular 400 for action labels and distinct compact keyboard-style keycaps for each actual shortcut.
+- [ ] Display current configured hotkeys dynamically. Do not change hotkey bindings or behavior as part of this visual redesign. Use a compact row or responsive wrap, not oversized cards.
 
 #### Implementation constraints
 
@@ -44,6 +56,15 @@ Agreed design direction: retain the focused prompt-enhancement utility, using Go
 - [ ] Review `src/prompt_enhancer/llm_client.py` output validation, which currently enforces only a non-empty bounded response. Add safe handling for semantic regressions without overwriting the user's draft with an inappropriate response.
 - [ ] Regression example: “This cat is good, change its color.” → “Change the cat's color to [desired color], while preserving its existing appearance.” Never return “What color would you like?”
 - [ ] Add tests for incomplete instructions, genuine questions, simple editing requests, and requests containing embedded instructions. Preserve Coding Mode behavior and verify clipboard/undo safety after changes.
+
+
+### 3. Model-aware thinking settings
+
+- [ ] Show only thinking levels supported by the currently selected Gemini model; validate the selection in the configuration and again before an API call. Keep the UI and request behavior consistent.
+- [ ] Gemini 3.8 Flash supports Low, Medium and High, not Minimal. When switching to 3.8 Flash with Minimal selected, safely select Low, show a concise notification explaining the adjustment, and persist the valid combination. See [official model documentation](https://aistudio.google.com/docs/models/gemini-3.8-flash).
+- [ ] Evidence: the original `spikes/prompt_benchmark.py` defaulted to 3.8 Flash + Minimal, while the published `reports/phase0_benchmark_report.md` used 3.5 Flash-Lite + Minimal. The exact historical error logs are not available; the unsupported combination is a verified compatibility risk, not proof of every earlier issue.
+- [ ] Test model switches in both directions, configuration reload, unsupported combinations, and API failure recovery. Avoid sending known-invalid requests; preserve the original draft and clipboard on failure.
+- [ ] Compare 3.5 Flash-Lite/Minimal with 3.8 Flash/Low using identical real-world General and Coding prompts and the proposed rewrite instructions. Measure intent preservation, unwanted clarifications, conciseness, reliability, latency and token usage. Retain the current default until the owner selects a model based on the results; High thinking is optional for complex prompts, not the default.
 
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
