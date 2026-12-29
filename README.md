@@ -6,10 +6,35 @@
 
 ### 1. Modernize the desktop UI
 
-- [ ] Use Google Antigravity's desktop visual design as inspiration, without replicating its IDE/editor/terminal functionality. Keep the application focused on in-place prompt enhancement.
-- [ ] Redesign the dashboard with restrained near-black/charcoal surfaces, subtle borders, compact navigation, consistent icons, clear typography, restrained accent color and adequate spacing.
-- [ ] Make active/paused status, hotkeys, modes, model controls and settings easy to discover. Preserve all existing functionality and configuration, clipboard protection, undo, privacy safeguards and hot-reload behavior.
-- [ ] Review the existing `src/prompt_enhancer/dashboard.py`, `theme.py` and `ui.py` before implementation. Create visual mockups and get owner feedback before committing to a particular UI architecture.
+Agreed design direction: retain the focused prompt-enhancement utility, using Google Antigravity as a visual reference, not as an IDE or terminal feature reference.
+
+#### UI 1 — Antigravity-inspired design + subtle glassmorphism
+
+- [ ] Layered dark charcoal/near-black surfaces, subtle borders, restrained accent colors, clean spacing and a polished developer-tool aesthetic.
+- [ ] Add carefully restrained frosted-glass/translucency effects, primarily for floating notifications, dialogs and navigation where feasible; prioritize readability and provide an opaque fallback if the platform cannot support blur.
+- [ ] No IDE, code editor or terminal features. Keep the existing app focused on refining prompts in place.
+
+#### UI 2 — Buttons and rectangular controls
+
+- [ ] Redesign the current rectangular buttons and boxes, particularly Save & Apply. Use modest rounded corners, balanced padding, subtle hover/focus feedback and a clear hierarchy between primary and secondary actions.
+- [ ] Keep controls compact and professional rather than using oversized pill shapes. Retain their existing functions and accessible contrast.
+
+#### UI 3 — Main-page text typography
+
+- [ ] Replace the code-like styling of the ordinary text labels in the shortcut reference strip (General, Coding, Undo, Pause) with clean modern sans-serif typography.
+- [ ] Keep keyboard combinations visually distinguishable, e.g. using compact keycaps or a restrained monospace treatment for shortcuts only.
+- [ ] Leave the typography of the left-sidebar navigation (Model & Stats, Modes & Prompts, Hotkeys & Settings, Safety & System) unchanged for now. Do not implicitly redesign these fonts as part of this item.
+
+#### UI 4 — Numeric typography
+
+- [ ] Use **Inter Regular (weight 400)** as the chosen starting point for displayed numerical values, including refinements, average latency, session tokens, estimated cost and temperature.
+- [ ] Evaluate actual dashboard figures for legibility, spacing and hierarchy. Prefer tabular figures where supported to reduce distracting movement as values change. Keep numerical formatting and units intact.
+
+#### Implementation constraints
+
+- [ ] Review `src/prompt_enhancer/dashboard.py`, `theme.py` and `ui.py`; validate visual changes in the actual Windows app, including scaling, focus, interactions and readable fallback surfaces.
+- [ ] Preserve existing functionality and configuration, clipboard protection, undo, privacy safeguards and hot-reload behavior. No functional changes should be introduced accidentally by the UI redesign.
+- [ ] Keep this development work isolated from `main`; do not merge without owner approval.
 
 ### 2. General Mode: rewrite, never converse
 
