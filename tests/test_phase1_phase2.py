@@ -655,6 +655,7 @@ def test_legacy_default_system_prompts_auto_migrate(tmp_path: Path) -> None:
 
     loaded, _ = load_config(cfg_path)
     assert loaded.modes["general"].system_prompt == DEFAULT_GENERAL_SYSTEM_PROMPT
+    assert loaded.modes["coding"].label == "Detailed Mode"
     assert loaded.modes["coding"].system_prompt == "My custom coding prompt stays untouched"
 
 

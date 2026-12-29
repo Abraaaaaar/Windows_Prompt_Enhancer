@@ -336,7 +336,7 @@ class PromptEnhancerApp:
                 self.config_path,
             )
             self.logger.info(
-                "Hotkeys: General=%s | Coding=%s | Undo=%s | Pause=%s | Activate=%s | Exit=%s",
+                "Hotkeys: General=%s | Detailed=%s | Undo=%s | Pause=%s | Activate=%s | Exit=%s",
                 hk.general_mode,
                 hk.coding_mode,
                 hk.undo,
@@ -347,7 +347,9 @@ class PromptEnhancerApp:
             if not start_minimized:
                 self.open_dashboard()
             self.presenter.show_toast(
-                f"Prompt Enhancer active ({hk.general_mode} / {hk.coding_mode})",
+                (f"Thinking adjusted to {self.config.thinking_level} for {self.config.model}."
+                 if self.config.thinking_adjusted else
+                 f"Prompt Enhancer active ({hk.general_mode} / {hk.coding_mode})"),
                 level="success",
                 duration_ms=2600,
             )

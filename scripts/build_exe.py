@@ -54,6 +54,8 @@ def build_pyinstaller_command(
         str(PROJECT_ROOT / "build"),
         "--collect-data",
         "customtkinter",
+        "--add-data",
+        f"{PROJECT_ROOT / 'src' / 'prompt_enhancer' / 'fonts'};prompt_enhancer/fonts",
     ]
     for mod in HIDDEN_IMPORTS:
         cmd.extend(["--hidden-import", mod])

@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List
 
+import pytest
+
 from prompt_enhancer.config import AppConfig
 from prompt_enhancer.launcher import (
     install_launcher_shortcut,
@@ -256,6 +258,10 @@ def test_pyinstaller_build_command_contains_required_hidden_imports(tmp_path: Pa
     assert "--onefile" in cmd
     assert "--noconsole" in cmd
     assert "customtkinter" in cmd
+    source, destination = cmd[cmd.index("--add-data") + 1].split(";")
+    assert destination == "prompt_enhancer/fonts"
+    assert (Path(source) / "Inter-Regular.ttf").is_file()
+    assert (Path(source) / "OFL.txt").is_file()
     for hidden in HIDDEN_IMPORTS:
         assert hidden in cmd
 
@@ -339,6 +345,8 @@ def test_app_hot_reload_registers_custom_mode_hotkeys(tmp_path: Path) -> None:
 
     updated = copy.deepcopy(cfg)
     updated.temperature = 0.7
+    updated.model = "gemini-3.8-flash"
+    updated.thinking_level = "low"
     updated.modes["summary"] = ModeDefinition(
         id="summary",
         label="Summary",
@@ -348,6 +356,9 @@ def test_app_hot_reload_registers_custom_mode_hotkeys(tmp_path: Path) -> None:
     app.apply_config(updated)
 
     assert app.config.temperature == 0.7
+    assert app.llm_engine.config.model == "gemini-3.8-flash"
+    assert app.pipeline.config.thinking_level == "low"
+    assert load_config(cfg_path)[0].thinking_level == "low"
     assert app.llm_engine.config.temperature == 0.7
     assert "ctrl+alt+s" in events["registered"]
     assert events["stops"] == 1
@@ -418,9 +429,9 @@ def test_design_system_tokens_and_colorref_conversion() -> None:
     for name, val in asdict(COLORS).items():
         assert hex_re.match(val), f"Invalid hex color token {name}={val}"
 
-    assert COLORS.bg_canvas == "#000000"
-    assert COLORS.bg_sidebar == "#141418"
-    assert COLORS.bg_titlebar == "#141418"
+    assert COLORS.bg_sidebar == COLORS.bg_titlebar
+    assert COLORS.btn_secondary == "#111115"
+    assert (RADIUS.sm, RADIUS.md, RADIUS.lg) == (6, 10, 12)
     assert COLORS.accent == "#FFFFFF"
     assert COLORS.accent_text == "#000000"
     assert _hex_to_colorref("#000000") == 0x00000000
@@ -437,11 +448,160 @@ def test_design_system_tokens_and_colorref_conversion() -> None:
     assert TYPOGRAPHY.mono_family == "Consolas"
 
 
-def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path) -> None:
+def test_surface_hierarchy_and_contrast():
+    from prompt_enhancer.theme import COLORS, SEMANTIC_STYLES
+
+    def luminance(color):
+        channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in channels]
+        return sum(x * y for x, y in zip(linear, (.2126, .7152, .0722)))
+
+    surfaces = (COLORS.bg_canvas, COLORS.bg_topbar, COLORS.bg_sidebar, COLORS.bg_surface, COLORS.bg_metric)
+    levels = list(map(luminance, surfaces))
+    assert all(a < b for a, b in zip(levels, levels[1:]))
+    for fg in (COLORS.text_primary, COLORS.text_secondary, COLORS.text_muted, COLORS.highlight):
+        assert (luminance(fg) + .05) / (max(levels) + .05) >= 4.5
+    for bg, _, _, fg in SEMANTIC_STYLES.values():
+        assert (luminance(fg) + .05) / (luminance(bg) + .05) >= 4.5
+
+
+def test_native_frame_materials_and_opaque_fallback(monkeypatch):
+    from unittest.mock import Mock
+    from prompt_enhancer import theme
+
+    dwm = Mock()
+    dwm.DwmSetWindowAttribute.return_value = 0
+    monkeypatch.setattr(theme, "glass_enabled", lambda: True)
+    for dialog, expected in [(False, 2), (True, 3)]:
+        assert theme._apply_backdrop(dwm, 1, dialog)
+        assert dwm.DwmSetWindowAttribute.call_args.args[2]._obj.value == expected
+    dwm.DwmSetWindowAttribute.return_value = -1
+    assert not theme._apply_backdrop(dwm, 1, True)
+    dwm.DwmSetWindowAttribute.side_effect = OSError("DWM unavailable")
+    assert not theme._apply_backdrop(dwm, 1, False)
+    dwm.DwmSetWindowAttribute.side_effect = None
+    dwm.DwmSetWindowAttribute.return_value = 0
+    monkeypatch.setattr(theme, "glass_enabled", lambda: False)
+    assert not theme._apply_backdrop(dwm, 1, True)
+    assert dwm.DwmSetWindowAttribute.call_args.args[2]._obj.value == 1
+
+
+def test_private_font_registration_and_fallback(monkeypatch):
+    from unittest.mock import Mock
+    from prompt_enhancer import theme
+
+    register = Mock(return_value=1)
+    monkeypatch.setattr(theme.ctypes.windll.gdi32, "AddFontResourceExW", register)
+    resolve = theme.content_family.__wrapped__
+    assert resolve() == "Inter"
+    assert register.call_args.args[1] == 0x10  # FR_PRIVATE
+    register.return_value = 0
+    assert resolve() == "Segoe UI"
+    register.side_effect = OSError("Font registration blocked")
+    assert resolve() == "Segoe UI"
+
+
+def test_keycap_names_preserve_order_and_special_keys():
+    from prompt_enhancer.dashboard import _key_names
+
+    assert _key_names(" Shift + CTRL + f12 ") == ("Shift", "Ctrl", "F12")
+    assert _key_names("alt+page down") == ("Alt", "Page Down")
+    assert _key_names("ctrl++") == ("ctrl++",)
+    assert _key_names("f5") == ("F5",)
+
+
+@pytest.fixture(scope="module")
+def ui_presenter(tmp_path_factory):
+    """Keep widgets and Tk images in the same Tcl interpreter."""
+    from prompt_enhancer.ui import TkStatusPresenter
+
+    icon = save_app_ico(tmp_path_factory.mktemp("ui") / "presenter.ico")
+    presenter = TkStatusPresenter(icon_path=icon)
+    try:
+        yield presenter
+    finally:
+        presenter.root.destroy()
+
+
+def test_shortcut_reference_reflows_without_changing_bindings(tmp_path, ui_presenter):
+    import customtkinter as ctk
+    from prompt_enhancer.config import load_config, save_config
+    from prompt_enhancer.dashboard import ShortcutReference
+
+    cfg = AppConfig()
+    cfg.hotkeys.general_mode = "ctrl+alt+shift+f12"
+    cfg.hotkeys.coding_mode = "ctrl+shift+enter"
+    cfg.hotkeys.undo = "ctrl+alt+backspace"
+    cfg.hotkeys.pause_toggle = "ctrl+shift+space"
+    original = cfg.to_dict()
+    path = save_config(cfg, tmp_path / "test.json")
+    loaded, _ = load_config(path)
+    root = ctk.CTkToplevel(ui_presenter.root)
+    try:
+        strip = ShortcutReference(root)
+        strip.pack(fill="x")
+        strip.sync(loaded.hotkeys)
+        assert list(strip.groups) == ["general_mode", "coding_mode", "undo", "pause_toggle"]
+        for width, rows in [(980, 1), (550, 2), (300, 4), (980, 1)]:
+            root.geometry(f"{width}x220")
+            root.update()
+            groups = list(strip.groups.values())
+            assert len({group.winfo_y() for group in groups}) == rows
+            for group in groups:
+                assert group.winfo_width() >= group.winfo_reqwidth()
+                assert 0 <= group.winfo_x() <= strip.winfo_width() - group.winfo_width()
+        for field, labels in strip.keycaps.items():
+            assert "+".join(cap.cget("text").lower() for cap in labels) == getattr(cfg.hotkeys, field)
+        assert loaded.to_dict() == original
+    finally:
+        root.destroy()
+
+
+def test_context_help_navigation_and_wrapping(ui_presenter):
+    import customtkinter as ctk
+    import tkinter as tk
+    from prompt_enhancer.dashboard import ContextHelp
+
+    root = ctk.CTkToplevel(ui_presenter.root)
+    try:
+        root.geometry("360x240")
+        page = ctk.CTkScrollableFrame(root)
+        page.pack(fill="both", expand=True)
+        previous = tk.Entry(page)
+        previous.pack()
+        help_item = ContextHelp(page, page, "Temperature", "Lower values reduce variation. " * 3)
+        help_item.pack(fill="x")
+        root.update()
+        button = help_item.trigger
+        assert not help_item.detail.winfo_ismapped()
+        assert previous.tk_focusNext() == button
+        assert button.tk_focusPrev() == previous
+        button.focus_force()
+        root.update()
+        for key in ("<Return>", "<space>"):
+            button.event_generate(key)
+            root.update()
+            assert help_item.detail.winfo_ismapped()
+            assert help_item.detail.winfo_reqwidth() <= help_item.winfo_width()
+            button.event_generate("<Escape>")
+            root.update()
+            assert not help_item.detail.winfo_ismapped()
+            assert root.focus_get() == button
+        button.event_generate("<Enter>")
+        button.event_generate("<ButtonPress-1>", x=6, y=6)
+        button.event_generate("<ButtonRelease-1>", x=6, y=6)
+        root.update()
+        assert help_item.expanded
+        button.invoke()
+        assert not help_item.expanded
+    finally:
+        root.destroy()
+
+
+def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_presenter) -> None:
     """Build every real CustomTkinter/Tk UI surface to catch widget attribute errors."""
     from prompt_enhancer.dashboard import DashboardWindow
     from prompt_enhancer.stats import SessionStats
-    from prompt_enhancer.ui import TkStatusPresenter
 
     class FakeCredMgr:
         def has_api_key(self) -> bool:
@@ -454,10 +614,17 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path) -> Non
             return True
 
     ico_path = save_app_ico(tmp_path / "ui_smoke.ico")
-    presenter = TkStatusPresenter(icon_path=ico_path)
+    presenter = ui_presenter
     try:
         # 1. Floating toasts (Refining pulse + Done)
         presenter._render_toast("Refining (General Mode)...", level="info", duration_ms=0)
+        import ctypes
+        from prompt_enhancer.ui import GWL_EXSTYLE, WS_EX_NOACTIVATE
+
+        user = ctypes.windll.user32
+        hwnd = user.GetAncestor(presenter._toast_win.winfo_id(), 2)
+        assert user.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE
+        assert user.GetForegroundWindow() != hwnd
         presenter._render_toast("Done", level="success", duration_ms=1000)
         presenter._destroy_toast()
 
@@ -489,15 +656,85 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path) -> Non
         )
         dash._build_window()
         dash._sync_from_config()
+        assert "Detailed Mode" in dash._mode_selector.cget("values")
+        dash._mode_selector.cget("command")("Detailed Mode")
+        assert dash._selected_mode_id == "coding"
+        assert dash._mode_hotkey_var.get() == dash.config.hotkeys.coding_mode
+        dash._mode_selector.cget("command")("General Mode")
+        from prompt_enhancer.theme import content_family
+
+        for widget in [*dash._stat_labels.values(), dash._temp_value_lbl, dash._topbar_crumb_lbl]:
+            face = widget.cget("font")
+            assert face.actual("family") == content_family()
+            assert face.actual("weight") == "normal"
+        assert dash._temp_value_lbl.cget("text") == "0.30"
+        assert dash._stat_labels["latency"].cget("text") == "850 ms"
+        assert dash._stat_labels["tokens"].cget("text") == "150"
+        assert dash._stat_labels["cost"].cget("text") == "$0.0000"
+        assert dash._mode_prompt_box.cget("font").actual("family") == "Consolas"
+        for field, labels in dash._shortcuts.keycaps.items():
+            assert all(cap.cget("font").actual("family") == "Consolas" for cap in labels)
+            assert "+".join(cap.cget("text").lower() for cap in labels) == getattr(cfg.hotkeys, field)
+        first = dash._shortcuts.keycaps["general_mode"]
+        dash._hk_vars["general_mode"].set("")
+        dash._save_hotkeys_settings()
+        assert dash._shortcuts.keycaps["general_mode"] is first
+        dash._hk_vars["general_mode"].set("ctrl+alt+g")
+        dash._save_hotkeys_settings()
+        assert [key.cget("text") for key in dash._shortcuts.keycaps["general_mode"]] == ["Ctrl", "Alt", "G"]
+        from prompt_enhancer.config import load_config, save_config
+
+        dash._on_apply_config = lambda c: save_config(c, tmp_path / "config.json")
+        dash._model_var.set("gemini-3.8-flash")
+        dash._model_combo.cget("command")("gemini-3.8-flash")
+        assert dash._thinking_menu.cget("values") == ["low", "medium", "high", "default"]
+        assert dash._thinking_var.get() == "low"
+        assert "adjusted to low" in dash._feedback_lbl.cget("text")
+        assert cfg.thinking_level == "minimal"  # pending until Save & Apply
+        dash._save_model_settings()
+        saved, _ = load_config(tmp_path / "config.json")
+        assert (saved.model, saved.thinking_level) == ("gemini-3.8-flash", "low")
+        dash._model_var.set(cfg.model)
+        dash._update_thinking_options()
+        assert "minimal" in dash._thinking_menu.cget("values")
+        assert dash._thinking_var.get() == "low"
+        dash._model_var.set("new-unverified-model")
+        dash._save_model_settings()
+        assert dash._thinking_menu.cget("values") == ["default"]
+        assert dash.config.thinking_level == "default"
+        dash.config = saved
+        dash._sync_from_config()
+        assert dash._thinking_var.get() == "low"
+        assert "minimal" not in dash._thinking_menu.cget("values")
+        dash._win.geometry("880x580")
+        dash._win.update()
+        before = dash.config.to_dict()
+        feedback = dash._feedback_lbl.cget("text")
+        for tab, topic in (("model", "thinking"), ("model", "temperature"),
+                           ("modes", "prompt"), ("hotkeys", "hotkeys"),
+                           ("hotkeys", "limits"), ("safety", "shortcuts")):
+            dash._select_tab(tab)
+            dash._win.update()
+            assert not any(h.expanded for h in dash._help.values())
+            item = dash._help[topic]
+            item.trigger.invoke()
+            dash._win.update()
+            assert item.detail.winfo_ismapped()
+            assert item.detail.winfo_reqwidth() <= item.winfo_width()
+            assert item.detail.winfo_rooty() + item.detail.winfo_height() <= dash._feedback_lbl.winfo_rooty()
+        assert dash._key_status_lbl.winfo_ismapped()
+        assert "Privacy Notice" in dash._key_status_lbl.cget("text")
+        assert dash.config.to_dict() == before
+        assert dash._feedback_lbl.cget("text") == feedback
         for tab_id in ("model", "modes", "hotkeys", "safety"):
             dash._select_tab(tab_id)
+            for key, button in dash._nav_buttons.items():
+                font = button.cget("font")
+                assert font.actual("family") == "Segoe UI"
+                assert font.actual("weight") == ("bold" if key == tab_id else "normal")
         for st in ("IDLE", "REFINING", "PAUSED"):
             state_box["val"] = st
             dash._refresh_live_metrics()
         dash.destroy()
     finally:
         presenter._destroy_toast()
-        try:
-            presenter.root.destroy()
-        except Exception:
-            pass
