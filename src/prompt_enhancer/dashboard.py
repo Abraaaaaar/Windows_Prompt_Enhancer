@@ -23,18 +23,20 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
+from PIL import Image, ImageDraw
 
 from prompt_enhancer.config import (
     AppConfig,
+    HotkeysConfig,
     ModeDefinition,
     SUPPORTED_HOTKEY_BACKENDS,
-    SUPPORTED_THINKING_LEVELS,
     SUPPORTED_TOAST_POSITIONS,
     default_modes,
 )
 from prompt_enhancer.credentials import CredentialManager
+from prompt_enhancer.model_capabilities import compatible_level, thinking_options
 from prompt_enhancer.stats import SessionStats
-from prompt_enhancer.theme import COLORS, PILL_STYLES, RADIUS, SPACING, TYPOGRAPHY
+from prompt_enhancer.theme import COLORS, PILL_STYLES, RADIUS, SPACING, TYPOGRAPHY, content_family
 from prompt_enhancer.tray import create_main_logo_image
 from prompt_enhancer.ui import apply_window_icon
 
@@ -52,18 +54,190 @@ def _font(size: int, weight: str = "normal", mono: bool = False) -> ctk.CTkFont:
     return ctk.CTkFont(family=family, size=size, weight=weight)
 
 
-def _make_card(parent) -> ctk.CTkFrame:
+def _content_font(size: int) -> ctk.CTkFont:
+    return ctk.CTkFont(family=content_family(), size=size, weight="normal")
+
+
+def _metric_icon(key: str) -> ctk.CTkImage:
+    """Small line marks for the read-only summary, independent of installed fonts."""
+    image = Image.new("RGBA", (64, 64))
+    draw = ImageDraw.Draw(image)
+    ink = COLORS.highlight
+    if key == "refinements":
+        draw.line([(26, 9), (32, 29), (51, 35), (32, 41), (26, 60),
+                   (20, 41), (2, 35), (20, 29), (26, 9)], ink, 5, joint="curve")
+        draw.line((49, 3, 49, 21), ink, 5)
+        draw.line((40, 12, 58, 12), ink, 5)
+    elif key == "latency":
+        draw.ellipse((4, 4, 60, 60), outline=ink, width=5)
+        draw.line([(32, 15), (32, 32), (44, 40)], ink, 5)
+    elif key == "tokens":
+        draw.line([(3, 20), (32, 5), (61, 20), (32, 35), (3, 20)], ink, 5)
+        for y in (32, 44):
+            draw.line([(3, y), (32, y + 15), (61, y)], ink, 5)
+    elif key == "cost":
+        draw.rounded_rectangle((3, 10, 61, 54), radius=9, outline=ink, width=5)
+        draw.line((5, 24, 58, 24), ink, 5)
+        draw.line((14, 40, 28, 40), ink, 5)
+    return ctk.CTkImage(light_image=image, dark_image=image, size=(16, 16))
+
+
+def _make_card(parent, *, metric=False) -> ctk.CTkFrame:
     return ctk.CTkFrame(
         parent,
-        fg_color=COLORS.bg_surface,
+        fg_color=COLORS.bg_metric if metric else COLORS.bg_surface,
         border_width=1,
-        border_color=COLORS.border_subtle,
+        border_color=COLORS.glass_edge if metric else COLORS.surface_edge,
         corner_radius=RADIUS.lg,
     )
 
 
 def _make_divider(parent) -> ctk.CTkFrame:
-    return ctk.CTkFrame(parent, height=1, fg_color=COLORS.border_subtle, corner_radius=0)
+    return ctk.CTkFrame(parent, height=1, fg_color=COLORS.surface_edge, corner_radius=0)
+
+
+def _key_names(binding: str) -> tuple[str, ...]:
+    """Display only. Keep ambiguous combinations intact rather than dropping keys."""
+    parts = [part.strip() for part in binding.split("+")]
+    if not all(parts):
+        return (binding.strip() or "—",)
+    return tuple(part.upper() if len(part) == 1 else part.title() for part in parts)
+
+
+class ShortcutReference(ctk.CTkFrame):
+    """Read-only summary. Wrap whole actions together with their keys."""
+
+    ACTIONS = (("general_mode", "General"), ("coding_mode", "Coding"),
+               ("undo", "Undo"), ("pause_toggle", "Pause"))
+
+    def __init__(self, parent):
+        super().__init__(parent, fg_color="transparent", height=24)
+        self.groups = {}
+        self.keycaps = {}
+        self._columns = 0
+        for field, title in self.ACTIONS:
+            group = ctk.CTkFrame(self, fg_color="transparent", height=24)
+            self.groups[field] = group
+            ctk.CTkLabel(group, text=title, height=22, font=_content_font(TYPOGRAPHY.size_label),
+                         text_color=COLORS.text_secondary).pack(side="left", padx=(0, SPACING.xs))
+            tk.Misc.bind(group, "<Configure>", self._layout, add="+")
+        tk.Misc.bind(self, "<Configure>", self._layout, add="+")
+        self._layout()
+
+    def sync(self, hotkeys: HotkeysConfig) -> None:
+        for field, group in self.groups.items():
+            names = _key_names(getattr(hotkeys, field))
+            labels = self.keycaps.get(field, [])
+            if tuple(label.cget("text") for label in labels) == names:
+                continue
+            for label in labels:
+                label.master.destroy()
+            self.keycaps[field] = []
+            for name in names:
+                cap = ctk.CTkFrame(group, fg_color=COLORS.bg_keycap, border_width=1,
+                                  border_color=COLORS.keycap_edge, corner_radius=RADIUS.xs)
+                cap.pack(side="left", padx=(3, 0))
+                label = ctk.CTkLabel(cap, text=name, width=12, height=18,
+                                     font=_font(TYPOGRAPHY.size_caption, mono=True),
+                                     text_color=COLORS.text_primary)
+                label.pack(padx=4, pady=2)
+                self.keycaps[field].append(label)
+        self.after_idle(self._layout)
+
+    def _layout(self, event=None):
+        # Measure rendered pixels so DPI and variable-length key names are included.
+        gap = round(self._apply_widget_scaling(SPACING.sm))
+        widths = [group.winfo_reqwidth() for group in self.groups.values()]
+        available = self.winfo_width()
+        columns = 1
+        for count in (4, 2):
+            if sum(max(widths[i::count]) + gap for i in range(count)) <= available:
+                columns = count
+                break
+        if columns == self._columns:
+            return
+        self._columns = columns
+        for i, group in enumerate(self.groups.values()):
+            self.grid_columnconfigure(i, weight=int(i < columns))
+            group.grid(row=i // columns, column=i % columns, padx=SPACING.xs,
+                       pady=(SPACING.sm if i >= columns else 0, 0))
+
+
+class ContextHelp(ctk.CTkFrame):
+    """A keyboard-focusable disclosure within the current scrollable card."""
+
+    def __init__(self, parent, page, title: str, explanation: str, *, section=False):
+        super().__init__(parent, fg_color="transparent")
+        self._page = page
+        self._title = title
+        self._title_size = TYPOGRAPHY.size_section if section else TYPOGRAPHY.size_label
+        self.expanded = False
+        self.header = ctk.CTkFrame(self, fg_color="transparent")
+        self.header.pack(fill="x")
+        # Native button semantics and a visible focus ring for keyboard navigation.
+        self.trigger = tk.Button(
+            self.header, text=f"{title}  ⓘ", command=self.toggle, takefocus=True,
+            relief="flat", borderwidth=0, highlightthickness=2, padx=2, pady=2,
+            font=self._scaled_font(self._title_size), cursor="hand2",
+            bg=COLORS.bg_surface, activebackground=COLORS.bg_surface,
+            fg=COLORS.text_primary if section else COLORS.text_secondary,
+            activeforeground=COLORS.highlight, highlightbackground=COLORS.bg_surface,
+            highlightcolor=COLORS.highlight,
+        )
+        self._normal_color = self.trigger.cget("fg")
+        self.trigger.pack(side="left")
+        self.detail = tk.Label(
+            self, text=explanation, font=self._scaled_font(TYPOGRAPHY.size_label), anchor="w",
+            justify="left", bg=COLORS.bg_surface, fg=COLORS.text_secondary,
+            wraplength=380, padx=4, pady=5,
+        )
+        tk.Misc.bind(self, "<Configure>", self._wrap, add="+")
+        self.trigger.bind("<FocusIn>", self._reveal)
+        self.trigger.bind("<ButtonPress-1>", lambda _: self.trigger.focus_set())
+        for key in ("<Return>", "<KP_Enter>", "<space>"):
+            self.trigger.bind(key, self.toggle)
+        self.trigger.bind("<Escape>", self.close)
+
+    def _scaled_font(self, size):
+        # Negative Tk sizes use pixels, matching the surrounding CTk labels.
+        return content_family(), -round(self._apply_widget_scaling(size))
+
+    def _set_scaling(self, *args, **kwargs):
+        super()._set_scaling(*args, **kwargs)
+        self.trigger.configure(font=self._scaled_font(self._title_size))
+        self.detail.configure(font=self._scaled_font(TYPOGRAPHY.size_label))
+
+    def _wrap(self, event):
+        if event.width > 16:
+            self.detail.configure(wraplength=event.width - 12)
+
+    def _reveal(self, event=None):
+        # CTkScrollableFrame hosts its content frame in a Tk canvas.
+        canvas = self._page.master
+        if not self.winfo_ismapped() or not isinstance(canvas, tk.Canvas):
+            return
+        top = self.winfo_rooty() - canvas.winfo_rooty()
+        overflow = top + self.winfo_height() - canvas.winfo_height()
+        delta = top if top < 0 else max(0, overflow)
+        if delta:
+            canvas.yview_moveto((canvas.canvasy(0) + delta) / max(1, self._page.winfo_height()))
+
+    def toggle(self, event=None):
+        if self.expanded:
+            return self.close()
+        self.expanded = True
+        self.trigger.configure(text=f"{self._title}  −", fg=COLORS.highlight)
+        self.detail.pack(fill="x")
+        self.update_idletasks()
+        self._reveal()
+        return "break"
+
+    def close(self, event=None):
+        if self.expanded:
+            self.detail.pack_forget()
+            self.trigger.configure(text=f"{self._title}  ⓘ", fg=self._normal_color)
+            self.expanded = False
+            return "break"
 
 
 class DashboardWindow:
@@ -107,6 +281,7 @@ class DashboardWindow:
 
         self._win: Optional[ctk.CTkToplevel] = None
         self._brand_image: Optional[ctk.CTkImage] = None
+        self._help: Dict[str, ContextHelp] = {}
         self._active_tab = "model"
         self._nav_buttons: Dict[str, ctk.CTkButton] = {}
         self._pages: Dict[str, ctk.CTkScrollableFrame] = {}
@@ -121,7 +296,7 @@ class DashboardWindow:
         self._pause_btn: Optional[ctk.CTkButton] = None
         self._feedback_lbl: Optional[ctk.CTkLabel] = None
         self._stat_labels: Dict[str, ctk.CTkLabel] = {}
-        self._hotkey_chips_lbl: Optional[ctk.CTkLabel] = None
+        self._shortcuts: Optional[ShortcutReference] = None
 
         # Model tab vars
         self._model_var = tk.StringVar(value=config.model)
@@ -167,6 +342,8 @@ class DashboardWindow:
         self._schedule_refresh()
 
     def hide(self) -> None:
+        for item in self._help.values():
+            item.close()
         if self._refresh_job is not None:
             try:
                 self._root.after_cancel(self._refresh_job)
@@ -184,6 +361,7 @@ class DashboardWindow:
             except Exception:
                 pass
         self._win = None
+        self._help.clear()
 
     def _set_feedback(self, message: str, color: str = COLORS.info) -> None:
         if self._feedback_lbl is not None and self._feedback_lbl.winfo_exists():
@@ -211,7 +389,7 @@ class DashboardWindow:
         sidebar.grid_propagate(False)
 
         # Crisp 1px vertical separator between sidebar and main workspace
-        ctk.CTkFrame(win, width=1, corner_radius=0, fg_color=COLORS.border_subtle).grid(
+        ctk.CTkFrame(win, width=1, corner_radius=0, fg_color=COLORS.surface_edge).grid(
             row=0, column=1, sticky="ns"
         )
 
@@ -250,7 +428,7 @@ class DashboardWindow:
             sidebar,
             text="WORKSPACE",
             font=_font(10, "bold"),
-            text_color=COLORS.text_disabled,
+            text_color=COLORS.text_muted,
         ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.xs, SPACING.xs))
 
         nav_items = [
@@ -340,8 +518,8 @@ class DashboardWindow:
         self._topbar_crumb_lbl = ctk.CTkLabel(
             topbar,
             text="Workspace  /  Model & Stats",
-            font=_font(TYPOGRAPHY.size_label, "bold"),
-            text_color=COLORS.text_secondary,
+            font=_content_font(TYPOGRAPHY.size_label),
+            text_color=COLORS.highlight,
         )
         self._topbar_crumb_lbl.pack(side="left", padx=SPACING.xl)
 
@@ -358,7 +536,7 @@ class DashboardWindow:
         self._status_pill_lbl = ctk.CTkLabel(
             self._status_pill_frame,
             text="●  Active",
-            font=_font(TYPOGRAPHY.size_caption, "bold"),
+            font=_content_font(TYPOGRAPHY.size_caption),
             text_color=pill_fg,
             padx=10,
             pady=2,
@@ -411,8 +589,8 @@ class DashboardWindow:
 
         self._feedback_lbl = ctk.CTkLabel(
             status_bar,
-            text="Ready  •  Changes apply immediately with live hot-reload.",
-            font=_font(TYPOGRAPHY.size_caption),
+            text="Ready",
+            font=_content_font(TYPOGRAPHY.size_caption),
             text_color=COLORS.text_muted,
             anchor="w",
         )
@@ -421,6 +599,8 @@ class DashboardWindow:
         self._select_tab(self._active_tab)
 
     def _select_tab(self, tab_id: str) -> None:
+        for item in self._help.values():
+            item.close()
         self._active_tab = tab_id
         for key, frame in self._pages.items():
             if key == tab_id:
@@ -453,18 +633,12 @@ class DashboardWindow:
                     font=_font(TYPOGRAPHY.size_body),
                 )
 
-    def _add_page_header(self, page, title: str, subtitle: str) -> None:
+    def _add_page_header(self, page, title: str) -> None:
         ctk.CTkLabel(
             page,
             text=title,
-            font=_font(TYPOGRAPHY.size_page_title, "bold"),
+            font=_content_font(TYPOGRAPHY.size_page_title),
             text_color=COLORS.text_primary,
-        ).pack(anchor="w", pady=(0, 2))
-        ctk.CTkLabel(
-            page,
-            text=subtitle,
-            font=_font(TYPOGRAPHY.size_label),
-            text_color=COLORS.text_muted,
         ).pack(anchor="w", pady=(0, SPACING.lg))
 
     # ------------------------------------------------------------------
@@ -477,17 +651,13 @@ class DashboardWindow:
             scrollbar_button_color=COLORS.border_default,
             scrollbar_button_hover_color=COLORS.border_strong,
         )
-        self._add_page_header(
-            page,
-            "Model & Session Overview",
-            "Tune Gemini Flash model behavior and monitor volatile in-memory session metrics.",
-        )
+        self._add_page_header(page, "Model & session stats")
 
         # 4 Session Stat Cards
         stats_row = ctk.CTkFrame(page, fg_color="transparent")
         stats_row.pack(fill="x", pady=(0, SPACING.lg))
         for idx in range(4):
-            stats_row.grid_columnconfigure(idx, weight=1)
+            stats_row.grid_columnconfigure(idx, weight=1, uniform="metric")
 
         cards = [
             ("refinements", "REFINEMENTS", "0"),
@@ -497,18 +667,21 @@ class DashboardWindow:
         ]
         self._stat_labels = {}
         for idx, (key, title, init_val) in enumerate(cards):
-            card = _make_card(stats_row)
+            card = _make_card(stats_row, metric=True)
             card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else SPACING.sm + 2, 0))
             ctk.CTkLabel(
                 card,
                 text=title,
-                font=_font(10, "bold"),
-                text_color=COLORS.text_muted,
+                image=_metric_icon(key),
+                compound="left",
+                padx=5,
+                font=_content_font(10),
+                text_color=COLORS.text_secondary,
             ).pack(anchor="w", padx=SPACING.md + 2, pady=(SPACING.md, 2))
             val_lbl = ctk.CTkLabel(
                 card,
                 text=init_val,
-                font=_font(TYPOGRAPHY.size_metric, "bold", mono=True),
+                font=_content_font(TYPOGRAPHY.size_metric),
                 text_color=COLORS.text_primary,
             )
             val_lbl.pack(anchor="w", padx=SPACING.md + 2, pady=(0, SPACING.md))
@@ -517,13 +690,8 @@ class DashboardWindow:
         # Active Shortcut Quick Strip
         shortcut_bar = _make_card(page)
         shortcut_bar.pack(fill="x", pady=(0, SPACING.lg))
-        self._hotkey_chips_lbl = ctk.CTkLabel(
-            shortcut_bar,
-            text="",
-            font=_font(TYPOGRAPHY.size_caption, mono=True),
-            text_color=COLORS.text_secondary,
-        )
-        self._hotkey_chips_lbl.pack(anchor="w", padx=SPACING.lg, pady=SPACING.sm + 2)
+        self._shortcuts = ShortcutReference(shortcut_bar)
+        self._shortcuts.pack(fill="x", padx=SPACING.sm, pady=SPACING.sm + 2)
 
         # Model & Creativity Settings Card
         cfg_card = _make_card(page)
@@ -531,19 +699,10 @@ class DashboardWindow:
 
         ctk.CTkLabel(
             cfg_card,
-            text="Inference Engine",
-            font=_font(TYPOGRAPHY.size_section, "bold"),
-            text_color=COLORS.text_primary,
-        ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.lg, SPACING.sm))
-
-        _make_divider(cfg_card).pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.md))
-
-        ctk.CTkLabel(
-            cfg_card,
-            text="Gemini Model",
-            font=_font(TYPOGRAPHY.size_label, "bold"),
+            text="Gemini model",
+            font=_content_font(TYPOGRAPHY.size_label),
             text_color=COLORS.text_secondary,
-        ).pack(anchor="w", padx=SPACING.lg, pady=(0, SPACING.xs))
+        ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.lg, SPACING.xs))
 
         model_row = ctk.CTkFrame(cfg_card, fg_color="transparent")
         model_row.pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.md))
@@ -552,6 +711,7 @@ class DashboardWindow:
         self._model_combo = ctk.CTkComboBox(
             model_row,
             variable=self._model_var,
+            command=self._update_thinking_options,
             values=choices,
             width=330,
             height=34,
@@ -567,6 +727,9 @@ class DashboardWindow:
             font=_font(TYPOGRAPHY.size_mono, mono=True),
         )
         self._model_combo.pack(side="left", padx=(0, SPACING.sm + 2))
+        # For manually typed IDs, wait until editing ends before repairing the level.
+        self._model_combo.bind("<FocusOut>", self._update_thinking_options)
+        self._model_combo.bind("<Return>", self._update_thinking_options)
 
         ctk.CTkButton(
             model_row,
@@ -583,17 +746,17 @@ class DashboardWindow:
             command=self._handle_refresh_models,
         ).pack(side="left")
 
-        ctk.CTkLabel(
-            cfg_card,
-            text="Thinking Level",
-            font=_font(TYPOGRAPHY.size_label, "bold"),
-            text_color=COLORS.text_secondary,
-        ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.xs, SPACING.xs))
+        self._help["thinking"] = ContextHelp(
+            cfg_card, page, "Thinking level",
+            "Higher levels can take longer and use more tokens. Choose default to let "
+            "Gemini decide. Available levels depend on the model.",
+        )
+        self._help["thinking"].pack(fill="x", padx=SPACING.lg, pady=SPACING.xs)
 
-        ctk.CTkOptionMenu(
+        self._thinking_menu = ctk.CTkOptionMenu(
             cfg_card,
             variable=self._thinking_var,
-            values=list(SUPPORTED_THINKING_LEVELS),
+            values=list(thinking_options(self.config.model)),
             width=220,
             height=34,
             corner_radius=RADIUS.sm,
@@ -603,21 +766,21 @@ class DashboardWindow:
             dropdown_fg_color=COLORS.bg_surface_raised,
             dropdown_hover_color=COLORS.bg_surface_hover,
             text_color=COLORS.text_primary,
-            font=_font(TYPOGRAPHY.size_label),
-        ).pack(anchor="w", padx=SPACING.lg, pady=(0, SPACING.md))
+            font=_content_font(TYPOGRAPHY.size_label),
+        )
+        self._thinking_menu.pack(anchor="w", padx=SPACING.lg, pady=(0, SPACING.md))
 
-        temp_header = ctk.CTkFrame(cfg_card, fg_color="transparent")
-        temp_header.pack(fill="x", padx=SPACING.lg, pady=(SPACING.xs, SPACING.xs))
-        ctk.CTkLabel(
-            temp_header,
-            text="Creativity (Temperature)",
-            font=_font(TYPOGRAPHY.size_label, "bold"),
-            text_color=COLORS.text_secondary,
-        ).pack(side="left")
+        self._help["temperature"] = ContextHelp(
+            cfg_card, page, "Temperature",
+            "Lower values give more consistent rewrites. Higher values allow more variation "
+            "in phrasing. The default is 0.30.",
+        )
+        self._help["temperature"].pack(fill="x", padx=SPACING.lg, pady=SPACING.xs)
+        temp_header = self._help["temperature"].header
         self._temp_value_lbl = ctk.CTkLabel(
             temp_header,
             text=f"{self.config.temperature:.2f}",
-            font=_font(TYPOGRAPHY.size_body, "bold", mono=True),
+            font=_content_font(TYPOGRAPHY.size_body),
             text_color=COLORS.info,
         )
         self._temp_value_lbl.pack(side="right")
@@ -633,14 +796,7 @@ class DashboardWindow:
             button_hover_color=COLORS.info,
             fg_color=COLORS.bg_input,
             command=self._on_temp_slide,
-        ).pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.xs))
-
-        ctk.CTkLabel(
-            cfg_card,
-            text="0.0 precise & deterministic   •   0.3 balanced default   •   1.0+ expressive phrasing",
-            font=_font(TYPOGRAPHY.size_caption),
-            text_color=COLORS.text_muted,
-        ).pack(anchor="w", padx=SPACING.lg, pady=(0, SPACING.lg))
+        ).pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.lg))
 
         btn_row = ctk.CTkFrame(cfg_card, fg_color="transparent")
         btn_row.pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.lg))
@@ -682,11 +838,7 @@ class DashboardWindow:
             scrollbar_button_color=COLORS.border_default,
             scrollbar_button_hover_color=COLORS.border_strong,
         )
-        self._add_page_header(
-            page,
-            "Modes & System Prompts",
-            "Customize built-in General / Coding instructions or create custom hotkeyed prompt modes.",
-        )
+        self._add_page_header(page, "Modes & prompts")
 
         top_card = _make_card(page)
         top_card.pack(fill="x", pady=(0, SPACING.md))
@@ -695,8 +847,8 @@ class DashboardWindow:
         select_row.pack(fill="x", padx=SPACING.lg, pady=(SPACING.md + 2, SPACING.sm))
         ctk.CTkLabel(
             select_row,
-            text="Active Mode",
-            font=_font(TYPOGRAPHY.size_label, "bold"),
+            text="Active mode",
+            font=_content_font(TYPOGRAPHY.size_label),
             text_color=COLORS.text_secondary,
         ).pack(side="left", padx=(0, SPACING.md))
 
@@ -740,7 +892,7 @@ class DashboardWindow:
         ctk.CTkEntry(
             add_row,
             textvariable=self._new_mode_id_var,
-            placeholder_text="New custom mode ID (e.g. email, summarize, translate)",
+            placeholder_text="Mode ID (e.g. email)",
             height=34,
             width=320,
             corner_radius=RADIUS.sm,
@@ -776,20 +928,21 @@ class DashboardWindow:
 
         ctk.CTkLabel(
             meta_row,
-            text="Display Label",
-            font=_font(TYPOGRAPHY.size_label, "bold"),
+            text="Display name",
+            font=_content_font(TYPOGRAPHY.size_label),
             text_color=COLORS.text_secondary,
         ).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
             meta_row,
-            text="Hotkey Binding (optional, e.g. ctrl+alt+e)",
-            font=_font(TYPOGRAPHY.size_label, "bold"),
+            text="Hotkey (optional, e.g. ctrl+alt+e)",
+            font=_content_font(TYPOGRAPHY.size_label),
             text_color=COLORS.text_secondary,
         ).grid(row=0, column=1, sticky="w", padx=(SPACING.md, 0))
 
         ctk.CTkEntry(
             meta_row,
             textvariable=self._mode_label_var,
+            font=_content_font(TYPOGRAPHY.size_label),
             height=34,
             corner_radius=RADIUS.sm,
             fg_color=COLORS.bg_input,
@@ -810,12 +963,12 @@ class DashboardWindow:
             font=_font(TYPOGRAPHY.size_mono, mono=True),
         ).grid(row=1, column=1, sticky="ew", padx=(SPACING.md, 0), pady=(SPACING.xs, 0))
 
-        ctk.CTkLabel(
-            edit_card,
-            text="System Prompt  •  Drafts are wrapped automatically in <rough_draft>...</rough_draft>",
-            font=_font(TYPOGRAPHY.size_label, "bold"),
-            text_color=COLORS.text_secondary,
-        ).pack(anchor="w", padx=SPACING.lg, pady=(0, SPACING.xs))
+        self._help["prompt"] = ContextHelp(
+            edit_card, page, "System prompt",
+            "These instructions guide how Gemini rewrites the selection. The app wraps your draft in "
+            "<rough_draft> tags automatically.",
+        )
+        self._help["prompt"].pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.xs))
 
         self._mode_prompt_box = ctk.CTkTextbox(
             edit_card,
@@ -871,21 +1024,18 @@ class DashboardWindow:
             scrollbar_button_color=COLORS.border_default,
             scrollbar_button_hover_color=COLORS.border_strong,
         )
-        self._add_page_header(
-            page,
-            "Hotkeys & Runtime Guardrails",
-            "Configure global keyboard shortcuts and request bounds with instant live reload.",
-        )
+        self._add_page_header(page, "Hotkeys & limits")
 
         hk_card = _make_card(page)
         hk_card.pack(fill="x", pady=(0, SPACING.md))
 
-        ctk.CTkLabel(
-            hk_card,
-            text="Global Shortcuts",
-            font=_font(TYPOGRAPHY.size_section, "bold"),
-            text_color=COLORS.text_primary,
-        ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.lg, SPACING.sm))
+        self._help["hotkeys"] = ContextHelp(
+            hk_card, page, "Global shortcuts",
+            "Use + between keys, for example ctrl+alt+p. To undo a rewrite, select the rewritten "
+            "text in the original window first.",
+            section=True,
+        )
+        self._help["hotkeys"].pack(fill="x", padx=SPACING.lg, pady=(SPACING.lg, SPACING.sm))
         _make_divider(hk_card).pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.sm))
 
         hk_fields = [
@@ -893,7 +1043,7 @@ class DashboardWindow:
             ("coding_mode", "Coding Mode"),
             ("undo", "Gated Undo"),
             ("pause_toggle", "Pause / Resume"),
-            ("activate_app", "Activate / Turn On"),
+            ("activate_app", "Activate"),
             ("exit_app", "Quit App"),
         ]
         self._hk_vars = {}
@@ -910,7 +1060,7 @@ class DashboardWindow:
             ctk.CTkLabel(
                 grid,
                 text=label,
-                font=_font(TYPOGRAPHY.size_label, "bold"),
+                font=_content_font(TYPOGRAPHY.size_label),
                 text_color=COLORS.text_secondary,
             ).grid(row=r, column=c, sticky="w", padx=(0 if c == 0 else SPACING.lg, SPACING.sm), pady=6)
             ctk.CTkEntry(
@@ -928,12 +1078,13 @@ class DashboardWindow:
         rt_card = _make_card(page)
         rt_card.pack(fill="x", pady=(0, SPACING.lg))
 
-        ctk.CTkLabel(
-            rt_card,
-            text="Behavior & Limits",
-            font=_font(TYPOGRAPHY.size_section, "bold"),
-            text_color=COLORS.text_primary,
-        ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.lg, SPACING.sm))
+        self._help["limits"] = ContextHelp(
+            rt_card, page, "Request limits & preferences",
+            "Timeout sets how long to wait for a response. Input and output limits count characters. "
+            "If either limit is exceeded, the original selection stays in place.",
+            section=True,
+        )
+        self._help["limits"].pack(fill="x", padx=SPACING.lg, pady=(SPACING.lg, SPACING.sm))
         _make_divider(rt_card).pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.sm))
 
         rt_grid = ctk.CTkFrame(rt_card, fg_color="transparent")
@@ -954,7 +1105,7 @@ class DashboardWindow:
                 dropdown_fg_color=COLORS.bg_surface_raised,
                 dropdown_hover_color=COLORS.bg_surface_hover,
                 text_color=COLORS.text_primary,
-                font=_font(TYPOGRAPHY.size_label),
+                font=_content_font(TYPOGRAPHY.size_label),
             )
 
         def _entry(var):
@@ -967,30 +1118,30 @@ class DashboardWindow:
                 border_color=COLORS.border_default,
                 border_width=1,
                 text_color=COLORS.text_primary,
-                font=_font(TYPOGRAPHY.size_mono, mono=True),
+                font=_content_font(TYPOGRAPHY.size_mono),
             )
 
-        ctk.CTkLabel(rt_grid, text="Hotkey Backend", text_color=COLORS.text_secondary, font=_font(12, "bold")).grid(
+        ctk.CTkLabel(rt_grid, text="Hotkey backend", text_color=COLORS.text_secondary, font=_content_font(12)).grid(
             row=0, column=0, sticky="w", pady=6
         )
         _opt(self._backend_var, SUPPORTED_HOTKEY_BACKENDS).grid(row=0, column=1, sticky="ew", padx=(8, 16), pady=6)
 
-        ctk.CTkLabel(rt_grid, text="Toast Position", text_color=COLORS.text_secondary, font=_font(12, "bold")).grid(
+        ctk.CTkLabel(rt_grid, text="Notification position", text_color=COLORS.text_secondary, font=_content_font(12)).grid(
             row=0, column=2, sticky="w", pady=6
         )
         _opt(self._toast_pos_var, SUPPORTED_TOAST_POSITIONS).grid(row=0, column=3, sticky="ew", padx=(8, 0), pady=6)
 
-        ctk.CTkLabel(rt_grid, text="Timeout (sec)", text_color=COLORS.text_secondary, font=_font(12, "bold")).grid(
+        ctk.CTkLabel(rt_grid, text="Timeout (s)", text_color=COLORS.text_secondary, font=_content_font(12)).grid(
             row=1, column=0, sticky="w", pady=6
         )
         _entry(self._timeout_var).grid(row=1, column=1, sticky="ew", padx=(8, 16), pady=6)
 
-        ctk.CTkLabel(rt_grid, text="Max Input Chars", text_color=COLORS.text_secondary, font=_font(12, "bold")).grid(
+        ctk.CTkLabel(rt_grid, text="Input limit (chars)", text_color=COLORS.text_secondary, font=_content_font(12)).grid(
             row=1, column=2, sticky="w", pady=6
         )
         _entry(self._max_in_var).grid(row=1, column=3, sticky="ew", padx=(8, 0), pady=6)
 
-        ctk.CTkLabel(rt_grid, text="Max Output Chars", text_color=COLORS.text_secondary, font=_font(12, "bold")).grid(
+        ctk.CTkLabel(rt_grid, text="Output limit (chars)", text_color=COLORS.text_secondary, font=_content_font(12)).grid(
             row=2, column=0, sticky="w", pady=6
         )
         _entry(self._max_out_var).grid(row=2, column=1, sticky="ew", padx=(8, 16), pady=6)
@@ -1019,11 +1170,7 @@ class DashboardWindow:
             scrollbar_button_color=COLORS.border_default,
             scrollbar_button_hover_color=COLORS.border_strong,
         )
-        self._add_page_header(
-            page,
-            "Safety, Credentials & System",
-            "Manage your Windows Vault BYOK key, opt-in Ctrl+A allowlist, and Smart App Control–safe shortcuts.",
-        )
+        self._add_page_header(page, "Safety & system")
 
         # Credential Manager Card
         cred_card = _make_card(page)
@@ -1031,15 +1178,15 @@ class DashboardWindow:
 
         ctk.CTkLabel(
             cred_card,
-            text="BYOK Gemini API Key  •  Windows Credential Manager",
-            font=_font(TYPOGRAPHY.size_section, "bold"),
+            text="Gemini API key  •  Stored in Windows Credential Manager, never in .env",
+            font=_content_font(TYPOGRAPHY.size_section),
             text_color=COLORS.text_primary,
         ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.lg, 2))
 
         self._key_status_lbl = ctk.CTkLabel(
             cred_card,
             text="",
-            font=_font(TYPOGRAPHY.size_label),
+            font=_content_font(TYPOGRAPHY.size_label),
             text_color=COLORS.text_muted,
         )
         self._key_status_lbl.pack(anchor="w", padx=SPACING.lg, pady=(0, SPACING.md))
@@ -1051,7 +1198,7 @@ class DashboardWindow:
             textvariable=self._new_key_var,
             show="•",
             height=34,
-            placeholder_text="Paste new Gemini API key (saved in Windows Vault, never .env)",
+            placeholder_text="Paste your Gemini API key",
             corner_radius=RADIUS.sm,
             fg_color=COLORS.bg_input,
             border_color=COLORS.border_default,
@@ -1095,13 +1242,13 @@ class DashboardWindow:
 
         ctk.CTkSwitch(
             allow_card,
-            text="Enable opt-in Ctrl+A fallback (ONLY for explicitly allowlisted apps)",
+            text="Allow Ctrl+A only in listed apps when no text is selected",
             variable=self._auto_select_var,
             command=self._save_allowlist_settings,
             progress_color=COLORS.accent,
             fg_color=COLORS.border_strong,
             button_color=COLORS.text_primary,
-            font=_font(TYPOGRAPHY.size_label, "bold"),
+            font=_content_font(TYPOGRAPHY.size_label),
             text_color=COLORS.text_primary,
         ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.lg, SPACING.md))
 
@@ -1150,17 +1297,18 @@ class DashboardWindow:
         sys_card = _make_card(page)
         sys_card.pack(fill="x")
 
-        ctk.CTkLabel(
-            sys_card,
-            text="Windows Shortcuts  •  Smart App Control Safe",
-            font=_font(TYPOGRAPHY.size_section, "bold"),
-            text_color=COLORS.text_primary,
-        ).pack(anchor="w", padx=SPACING.lg, pady=(SPACING.lg, 2))
+        self._help["shortcuts"] = ContextHelp(
+            sys_card, page, "Windows shortcuts",
+            "The Start menu and desktop shortcuts launch the app or bring it to the front. Removing "
+            "shortcuts keeps the app and its settings.",
+            section=True,
+        )
+        self._help["shortcuts"].pack(fill="x", padx=SPACING.lg, pady=(SPACING.lg, 2))
 
         self._shortcut_status_lbl = ctk.CTkLabel(
             sys_card,
             text="",
-            font=_font(TYPOGRAPHY.size_label),
+            font=_content_font(TYPOGRAPHY.size_label),
             text_color=COLORS.text_muted,
         )
         self._shortcut_status_lbl.pack(anchor="w", padx=SPACING.lg, pady=(0, SPACING.md))
@@ -1217,20 +1365,13 @@ class DashboardWindow:
         if self._topbar_model_lbl is not None and self._topbar_model_lbl.winfo_exists():
             self._topbar_model_lbl.configure(text=self.config.model)
         self._thinking_var.set(self.config.thinking_level)
+        self._update_thinking_options()
         self._temp_var.set(self.config.temperature)
         if self._temp_value_lbl is not None:
             self._temp_value_lbl.configure(text=f"{self.config.temperature:.2f}")
 
-        if self._hotkey_chips_lbl is not None and self._hotkey_chips_lbl.winfo_exists():
-            hk = self.config.hotkeys
-            self._hotkey_chips_lbl.configure(
-                text=(
-                    f"General: {hk.general_mode.upper()}   |   "
-                    f"Coding: {hk.coding_mode.upper()}   |   "
-                    f"Undo: {hk.undo.upper()}   |   "
-                    f"Pause: {hk.pause_toggle.upper()}"
-                )
-            )
+        if self._shortcuts is not None:
+            self._shortcuts.sync(self.config.hotkeys)
 
         for key, var in self._hk_vars.items():
             var.set(getattr(self.config.hotkeys, key))
@@ -1301,21 +1442,37 @@ class DashboardWindow:
                 if not models:
                     self._root.after(0, lambda: self._set_feedback("No Gemini models returned.", COLORS.warning))
                     return
-                merged = list(dict.fromkeys([self._model_var.get(), *models]))
-
                 def _apply() -> None:
                     if self._model_combo is not None and self._model_combo.winfo_exists():
+                        merged = list(dict.fromkeys([self._model_var.get(), *models]))
                         self._model_combo.configure(values=merged)
                     self._set_feedback(f"Loaded {len(models)} models from your Gemini API key.", COLORS.success)
 
                 self._root.after(0, _apply)
             except Exception as exc:
-                self._root.after(0, lambda: self._set_feedback(f"Model refresh failed: {exc}", COLORS.error))
+                message = f"Model refresh failed: {exc}"
+                self._root.after(0, lambda: self._set_feedback(message, COLORS.error))
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _update_thinking_options(self, _event=None) -> bool:
+        model = self._model_var.get().strip()
+        if not model:
+            return False
+        self._thinking_menu.configure(values=list(thinking_options(model)))
+        current = self._thinking_var.get()
+        level = compatible_level(model, current)
+        if level == current:
+            return False
+        self._thinking_var.set(level)
+        reason = (f"No verified levels for {model}." if level == "default"
+                  else f"{model} does not support {current}.")
+        self._set_feedback(f"Thinking adjusted to {level}. {reason}", COLORS.warning)
+        return True
+
     def _save_model_settings(self) -> None:
         try:
+            adjusted = self._update_thinking_options()
             new_cfg = copy.deepcopy(self.config)
             new_cfg.model = self._model_var.get().strip()
             new_cfg.thinking_level = self._thinking_var.get().strip().lower()
@@ -1326,7 +1483,9 @@ class DashboardWindow:
             if self._topbar_model_lbl is not None and self._topbar_model_lbl.winfo_exists():
                 self._topbar_model_lbl.configure(text=new_cfg.model)
             self._set_feedback(
-                f"Applied model={new_cfg.model}  •  thinking={new_cfg.thinking_level}  •  temp={new_cfg.temperature:.2f}",
+                (f"Saved {new_cfg.model}. Thinking adjusted to {new_cfg.thinking_level} for compatibility."
+                 if adjusted else
+                 f"Applied model={new_cfg.model}  •  thinking={new_cfg.thinking_level}  •  temp={new_cfg.temperature:.2f}"),
                 COLORS.success,
             )
         except Exception as exc:
@@ -1519,9 +1678,9 @@ class DashboardWindow:
         if not self.config.auto_select_allowlist:
             ctk.CTkLabel(
                 self._allowlist_frame,
-                text="Allowlist is empty — Ctrl+A will never run automatically.",
+                text="No apps listed. Automatic Ctrl+A is off.",
                 text_color=COLORS.text_muted,
-                font=_font(TYPOGRAPHY.size_caption),
+                font=_content_font(TYPOGRAPHY.size_caption),
             ).pack(anchor="w", padx=SPACING.md, pady=SPACING.sm + 2)
             return
         for app_name in self.config.auto_select_allowlist:

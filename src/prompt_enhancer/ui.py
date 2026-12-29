@@ -93,13 +93,14 @@ def apply_window_icon(
     window: tk.Misc,
     icon_path: Optional[Path],
     is_root: bool = False,
+    *, dialog: bool = False,
 ) -> None:
     """Apply `.ico` and native Windows 11 dark titlebar to any Tk/CustomTkinter window.
 
     Defeats CustomTkinter's 200ms delayed default-icon overwrite on CTkToplevel
     and sends Win32 WM_SETICON (ICON_BIG + ICON_SMALL) directly to the top-level HWND.
     """
-    apply_dwm_dark_titlebar(window)
+    apply_dwm_dark_titlebar(window, dialog=dialog)
     if icon_path is None or not icon_path.exists():
         return
     ico_str = str(icon_path)
@@ -135,7 +136,7 @@ def apply_window_icon(
                 user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, h_big)
             if h_sm:
                 user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_sm)
-            apply_dwm_dark_titlebar(window)
+            apply_dwm_dark_titlebar(window, dialog=dialog)
         except Exception:
             pass
 
@@ -205,7 +206,7 @@ class TkStatusPresenter:
         dialog.resizable(False, False)
         dialog.configure(fg_color=COLORS.bg_canvas)
         dialog.attributes("-topmost", True)
-        apply_window_icon(dialog, self._icon_path)
+        apply_window_icon(dialog, self._icon_path, dialog=True)
 
         container = ctk.CTkFrame(dialog, fg_color="transparent")
         container.pack(fill="both", expand=True, padx=SPACING.xxl, pady=SPACING.xl)
@@ -438,11 +439,11 @@ class TkStatusPresenter:
             return
         total_steps = 6
         progress = min(1.0, step / total_steps)
-        # Ease-out slide (6px -> 0px) and opacity (0.0 -> 0.96)
+        # Ease-out slide (6px -> 0px) and opacity (0.0 -> 1.0)
         offset_y = int(round((1.0 - progress) * 6))
         try:
             win.geometry(f"+{target_x}+{target_y + offset_y}")
-            win.attributes("-alpha", 0.96 * progress)
+            win.attributes("-alpha", progress)
         except Exception:
             return
         if step < total_steps:
@@ -458,7 +459,7 @@ class TkStatusPresenter:
         total_steps = 5
         remaining = max(0.0, 1.0 - (step / total_steps))
         try:
-            win.attributes("-alpha", 0.96 * remaining)
+            win.attributes("-alpha", remaining)
         except Exception:
             self._destroy_toast()
             return
@@ -498,6 +499,8 @@ class TkStatusPresenter:
         inner = tk.Frame(win, bg=bg, padx=14, pady=9)
         inner.pack(padx=1, pady=1, fill="both", expand=True)
 
+        # A thin illuminated rim gives borderless Tk popups depth without fading text.
+        tk.Frame(win, bg=COLORS.glass_edge, height=1).place(x=3, y=1, relwidth=1, width=-6)
         glyph = "✦" if duration_ms == 0 else "●"
         dot = tk.Label(
             inner,
@@ -566,7 +569,7 @@ class TkStatusPresenter:
         win.minsize(520, 380)
         win.configure(fg_color=COLORS.bg_canvas)
         win.attributes("-topmost", True)
-        apply_window_icon(win, self._icon_path)
+        apply_window_icon(win, self._icon_path, dialog=True)
 
         frame = ctk.CTkFrame(win, fg_color="transparent")
         frame.pack(fill="both", expand=True, padx=SPACING.xl, pady=SPACING.xl)

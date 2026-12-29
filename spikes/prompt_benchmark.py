@@ -27,37 +27,24 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
+from prompt_enhancer.config import DEFAULT_GENERAL_SYSTEM_PROMPT
+from prompt_enhancer.llm_client import OutputValidationError, format_draft_payload, validate_general_rewrite
+from prompt_enhancer.llm_client import build_thinking_config, request_options
+from prompt_enhancer.model_capabilities import SUPPORTED_THINKING_LEVELS, validate_thinking
 from spikes.credential_setup import PRIVACY_DISCLOSURE, get_api_key
 
 DEFAULT_MODEL = "gemini-3.8-flash"
-DEFAULT_THINKING_LEVEL = "minimal"
+DEFAULT_THINKING_LEVEL = "low"
 DEFAULT_TIMEOUT_SECONDS = 15.0
 DEFAULT_MAX_INPUT_CHARS = 8000
 DEFAULT_MAX_OUTPUT_CHARS = 12000
-
-THINKING_LEVEL_MAP: Dict[str, Optional[genai_types.ThinkingLevel]] = {
-    "default": None,
-    "minimal": genai_types.ThinkingLevel.MINIMAL,
-    "low": genai_types.ThinkingLevel.LOW,
-    "medium": genai_types.ThinkingLevel.MEDIUM,
-    "high": genai_types.ThinkingLevel.HIGH,
-}
 
 # Conservative default Flash pricing estimates (USD per 1M tokens) — override via CLI flags.
 DEFAULT_INPUT_USD_PER_1M = 0.15
 DEFAULT_OUTPUT_USD_PER_1M = 0.60
 
 SYSTEM_PROMPTS: Dict[str, str] = {
-    "general": (
-        "You are an expert prompt editor. Rewrite the user's rough draft into a clear, "
-        "well-structured, directly usable prompt.\n"
-        "Rules:\n"
-        "- Preserve the user's original intent, facts, and constraints faithfully.\n"
-        "- Keep length proportional to the task: for very short or simple requests, keep "
-        "the rewritten prompt concise (1-4 sentences) and do NOT add unnecessary boilerplate.\n"
-        "- For complex or multi-part drafts, organize cleanly with brief headings or bullets.\n"
-        "- Do not answer the prompt yourself. Output ONLY the improved prompt text."
-    ),
+    "general": DEFAULT_GENERAL_SYSTEM_PROMPT,
     "coding": (
         "You are an expert software engineering prompt editor for Coding / Antigravity workflows. "
         "Rewrite the user's rough draft into a crisp, actionable engineering prompt.\n"
@@ -136,7 +123,7 @@ def build_client(api_key: str, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS)
     timeout_ms = int(timeout_seconds * 1000)
     return genai.Client(
         api_key=api_key,
-        http_options=genai_types.HttpOptions(timeout=timeout_ms),
+        http_options=request_options(timeout_ms),
     )
 
 
@@ -156,23 +143,6 @@ def list_flash_models(api_key: str) -> List[Dict[str, object]]:
                 }
             )
     return models
-
-
-def build_thinking_config(
-    model: str,
-    thinking_level: str = DEFAULT_THINKING_LEVEL,
-) -> Optional[genai_types.ThinkingConfig]:
-    """Build model-appropriate ThinkingConfig for low-latency refinement."""
-    level_key = thinking_level.strip().lower()
-    if level_key == "default":
-        return None
-    if level_key not in THINKING_LEVEL_MAP:
-        raise ValueError(f"Unsupported thinking level: {thinking_level}")
-    # Gemini 2.5 Flash models use numeric thinking_budget (0 = disabled).
-    if "gemini-2.5" in model.lower():
-        budget = 0 if level_key == "minimal" else (1024 if level_key == "low" else -1)
-        return genai_types.ThinkingConfig(thinking_budget=budget)
-    return genai_types.ThinkingConfig(thinking_level=THINKING_LEVEL_MAP[level_key])
 
 
 def enhance_prompt(
@@ -205,14 +175,14 @@ def enhance_prompt(
             t0 = time.perf_counter()
             response = client.models.generate_content(
                 model=model,
-                contents=validated_draft,
+                contents=format_draft_payload(validated_draft) if mode == "general" else validated_draft,
                 config=config,
             )
             break
         except genai_errors.APIError as exc:
             last_error = exc
             code = getattr(exc, "code", None)
-            if code in (429, 503) and attempt < max_retries:
+            if code == 503 and attempt < max_retries:
                 time.sleep(1.0 * (attempt + 1))
                 continue
             raise
@@ -221,6 +191,11 @@ def enhance_prompt(
     latency_ms = (time.perf_counter() - t0) * 1000.0
 
     refined = validate_output_text(getattr(response, "text", None), max_output_chars=max_output_chars)
+    if mode == "general":
+        try:
+            validate_general_rewrite(validated_draft, refined)
+        except OutputValidationError as exc:
+            raise ValidationError(str(exc)) from exc
     usage = getattr(response, "usage_metadata", None)
     prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
     output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
@@ -453,6 +428,9 @@ def run_live_benchmark(
                 )
             )
             print(f"API_ERROR ({exc})")
+            if exc.code == 429:
+                print("Quota exhausted. Stopping benchmark before the next request.")
+                break
         except Exception as exc:
             evaluations.append(
                 PromptEvaluation(
@@ -493,7 +471,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--model", type=str, default=DEFAULT_MODEL, help=f"Gemini model ID (default: {DEFAULT_MODEL}).")
     parser.add_argument(
         "--thinking-level",
-        choices=("minimal", "low", "medium", "high", "default"),
+        choices=SUPPORTED_THINKING_LEVELS,
         default=DEFAULT_THINKING_LEVEL,
         help=f"Thinking level for latency control (default: {DEFAULT_THINKING_LEVEL}).",
     )
@@ -540,6 +518,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(models, indent=2))
         return 0
 
+    try:
+        validate_thinking(args.model, args.thinking_level)
+    except ValueError as exc:
+        parser.error(str(exc))
     return run_live_benchmark(
         dataset_path=args.dataset,
         model=args.model,

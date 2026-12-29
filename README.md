@@ -2,7 +2,7 @@
 
 ## Development roadmap (work branch)
 
-> Planning only. This branch is based on `main` and is intended for the next development cycle. No runtime behavior changes have been implemented here yet. Do not merge into `main` until the owner reviews and approves the implementation.
+> **Implementation awaiting owner review.** The checklist below records the review criteria. UI 2 remains deferred. The app still defaults to Gemini 3.5 Flash-Lite with Minimal thinking. The [model comparison](reports/model_comparison_report.md) found no usable 3.8 Flash responses in this run. Both Windows packages built, but Windows Application Control blocked startup of the unsigned executables. Do not merge into `main` without owner approval.
 
 ### 1. Modernize the desktop UI
 
