@@ -11,64 +11,27 @@ Provides:
 from __future__ import annotations
 
 import logging
+from functools import cache
 from pathlib import Path
 from typing import Callable, Optional
 
 from PIL import Image, ImageDraw
 
 from prompt_enhancer.theme import COLORS
+from prompt_enhancer.package_context import package_family
 
 logger = logging.getLogger("prompt_enhancer.tray")
 
-# Main app logo palette (shared identically across in-app logo, taskbar .ico, and system tray)
-_MAIN_LOGO_BG = "#09090B"
-_MAIN_LOGO_BORDER = "#3E3E4A"
-_MAIN_LOGO_SPARK = "#FFFFFF"
-_MAIN_LOGO_CORE = "#D4D4D8"
+@cache
+def _prism_source() -> Image.Image:
+    """Load the approved artwork once, including in frozen builds."""
+    with Image.open(Path(__file__).with_name("prism.png")) as source:
+        return source.convert("RGBA")
 
 
 def create_main_logo_image(size: int = 64) -> Image.Image:
-    """Render the canonical monochrome app logo (used in-app, on taskbar, and in system tray)."""
-    scale = 4 if size < 128 else 2
-    hi = size * scale
-
-    img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-
-    pad = max(4, hi // 18)
-    radius = max(12, hi // 4)
-    stroke = max(4, hi // 22)
-
-    draw.rounded_rectangle(
-        [pad, pad, hi - pad - 1, hi - pad - 1],
-        radius=radius,
-        fill=_MAIN_LOGO_BG,
-        outline=_MAIN_LOGO_BORDER,
-        width=stroke,
-    )
-
-    cx = hi / 2.0
-    cy = hi / 2.0
-    outer = hi * 0.29
-    inner = hi * 0.095
-    spark_points = [
-        (cx, cy - outer),
-        (cx + inner, cy - inner),
-        (cx + outer, cy),
-        (cx + inner, cy + inner),
-        (cx, cy + outer),
-        (cx - inner, cy + inner),
-        (cx - outer, cy),
-        (cx - inner, cy - inner),
-    ]
-    draw.polygon(spark_points, fill=_MAIN_LOGO_SPARK)
-
-    core = hi * 0.085
-    draw.polygon(
-        [(cx, cy - core), (cx + core, cy), (cx, cy + core), (cx - core, cy)],
-        fill=_MAIN_LOGO_CORE,
-    )
-    return img.resize((size, size), Image.Resampling.LANCZOS)
+    """Return a fresh icon so tray state badges cannot alter the master."""
+    return _prism_source().resize((size, size), Image.Resampling.LANCZOS)
 
 
 def create_tray_icon_image(state: str = "active", size: int = 64) -> Image.Image:
@@ -94,7 +57,7 @@ def create_tray_icon_image(state: str = "active", size: int = 64) -> Image.Image
         draw.ellipse(
             [bx - badge_r, by - badge_r, bx + badge_r, by + badge_r],
             fill=COLORS.warning,
-            outline=_MAIN_LOGO_BG,
+            outline=COLORS.bg_canvas,
             width=max(2, stroke // 2),
         )
     elif state == "paused":
@@ -206,6 +169,7 @@ class TrayController:
                 pystray.MenuItem(
                     self._launcher_label,
                     lambda _icon, _item: self._on_toggle_launcher(),
+                    visible=not bool(package_family()),
                 ),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(
@@ -231,9 +195,9 @@ class TrayController:
             return False
 
         self._icon = pystray.Icon(
-            name="WindowsPromptEnhancer",
+            name="PromptChord",
             icon=create_tray_icon_image(state=self._state, size=64),
-            title="Windows Prompt Enhancer — Active",
+            title="PromptChord — Active",
             menu=self._build_menu(),
         )
         self._icon.run_detached()
@@ -244,13 +208,13 @@ class TrayController:
         upper = pipeline_state.upper()
         if upper == "PAUSED":
             visual = "paused"
-            tooltip = "Windows Prompt Enhancer — Paused"
+            tooltip = "PromptChord — Paused"
         elif upper in ("CAPTURING", "REFINING", "VERIFYING_TARGET"):
             visual = "refining"
-            tooltip = "Windows Prompt Enhancer — Refining..."
+            tooltip = "PromptChord — Refining..."
         else:
             visual = "active"
-            tooltip = "Windows Prompt Enhancer — Active"
+            tooltip = "PromptChord — Active"
 
         self._state = visual
         if self._icon is None:

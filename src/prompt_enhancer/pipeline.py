@@ -126,12 +126,12 @@ class RefinementPipeline:
             if self._state == PipelineState.IDLE:
                 self._state = PipelineState.PAUSED
                 changed_state = self._state
-                self.presenter.show_toast("Prompt Enhancer paused.", level="warning")
+                self.presenter.show_toast("PromptChord paused.", level="warning")
                 logger.info("Lifecycle state -> PAUSED")
             elif self._state == PipelineState.PAUSED:
                 self._state = PipelineState.IDLE
                 changed_state = self._state
-                self.presenter.show_toast("Prompt Enhancer resumed.", level="success")
+                self.presenter.show_toast("PromptChord resumed.", level="success")
                 logger.info("Lifecycle state -> IDLE")
             current = self._state
         if changed_state is not None:
@@ -152,11 +152,11 @@ class RefinementPipeline:
             if self._state == PipelineState.PAUSED:
                 self._state = PipelineState.IDLE
                 changed_state = self._state
-                self.presenter.show_toast("Prompt Enhancer activated.", level="success")
+                self.presenter.show_toast("PromptChord activated.", level="success")
                 logger.info("Lifecycle state -> IDLE (activated)")
             elif self._state == PipelineState.IDLE:
                 self.presenter.show_toast(
-                    "Prompt Enhancer is already active.", level="info", duration_ms=1800
+                    "PromptChord is already active.", level="info", duration_ms=1800
                 )
             current = self._state
         if changed_state is not None:
@@ -288,7 +288,7 @@ class RefinementPipeline:
     def refine_selection(self, mode_id: str) -> OperationOutcome:
         """Execute one complete, safe, focus-verified refinement lifecycle."""
         current_state = self.state
-        if current_state == PipelineState.UNINITIALIZED:
+        if current_state == PipelineState.UNINITIALIZED or not self.config.privacy_notice_accepted:
             self.presenter.show_toast(
                 "Complete first-run privacy & API key setup first.", level="error"
             )

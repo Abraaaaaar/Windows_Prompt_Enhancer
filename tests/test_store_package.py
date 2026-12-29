@@ -1,0 +1,36 @@
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from scripts.build_msix import render_manifest
+
+
+def test_store_identity_escapes_xml_and_preserves_capabilities():
+    assigned = {"Name": "Example.PromptChord", "Publisher": "CN=Test & Co",
+                "PublisherDisplayName": "Example & Co"}
+    manifest = render_manifest("1.0.0.0", assigned)
+    assert "Local Packaging Test" not in manifest
+    root = ET.fromstring(manifest)
+    assert root.find("{*}Identity").get("Publisher") == assigned["Publisher"]
+    assert root.find("{*}Identity").get("Name") == assigned["Name"]
+    assert root.findtext(".//{*}PublisherDisplayName") == assigned["PublisherDisplayName"]
+    assert root.find(".//{*}Capability").get("Name") == "runFullTrust"
+    assert 'xmlns:rescap=' in manifest and 'xmlns:uap=' in manifest
+    assert "Local Packaging Test" in render_manifest("1.0.0.0")
+
+
+@pytest.mark.parametrize("version", ["0.1.0.0", "1.0.1", "1.0.0.1", "1.0.65536.0", "../test"])
+def test_invalid_store_version(version):
+    with pytest.raises(ValueError):
+        render_manifest(version)
+
+
+@pytest.mark.parametrize("identity", [
+    {}, {"Name": "Example"},
+    {"Name": "Local.WindowsPromptEnhancer", "Publisher": "CN=Test", "PublisherDisplayName": "Test"},
+    {"Name": "Example", "Publisher": "CN=Local Packaging Test", "PublisherDisplayName": "Test"},
+    {"Name": "Example", "Publisher": "CN=Test", "PublisherDisplayName": "Local Packaging Test"},
+])
+def test_placeholder_identity_rejected(identity):
+    with pytest.raises(ValueError):
+        render_manifest("1.0.0.0", identity)

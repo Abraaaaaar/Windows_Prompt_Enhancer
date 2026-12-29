@@ -184,7 +184,12 @@ class PromptEnhancementEngine:
             )
         return cleaned
 
+    def _require_consent(self) -> None:
+        if not self.config.privacy_notice_accepted:
+            raise PromptEnhancerError("Gemini sharing is off. Review privacy setup to continue.")
+
     def enhance(self, draft: str, mode_id: str) -> EnhancementResult:
+        self._require_consent()
         # Hot reload replaces the config object. Keep the validated pair for every attempt.
         cfg = self.config
         if mode_id not in cfg.modes:
@@ -192,6 +197,9 @@ class PromptEnhancementEngine:
         mode: ModeDefinition = cfg.modes[mode_id]
 
         validated_draft = self.validate_input(draft)
+        for text in (validated_draft, mode.system_prompt):
+            if re.search(r"AIza[\w-]{30,}|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", text):
+                raise InputValidationError("Possible secret detected. Remove it before refining.")
         try:
             thinking_cfg = build_thinking_config(cfg.model, cfg.thinking_level)
         except ValueError as exc:
@@ -202,17 +210,32 @@ class PromptEnhancementEngine:
         except CredentialNotConfiguredError as exc:
             raise AuthenticationError(str(exc)) from exc
 
+        if api_key and (api_key in validated_draft or api_key in mode.system_prompt):
+            raise InputValidationError("Remove your Gemini key from the text or mode instructions.")
         client = self._client_factory(api_key, cfg.request_timeout_seconds)
         gen_config = genai_types.GenerateContentConfig(
             system_instruction=mode.system_prompt,
             temperature=float(cfg.temperature),
             thinking_config=thinking_cfg,
+            safety_settings=[
+                genai_types.SafetySetting(
+                    category=category,
+                    threshold=genai_types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
+                )
+                for category in (
+                    genai_types.HarmCategory.HARM_CATEGORY_HARASSMENT,
+                    genai_types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+                    genai_types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+                    genai_types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+                )
+            ],
         )
 
         wrapped_contents = format_draft_payload(validated_draft)
         response = None
         t0 = time.perf_counter()
         for attempt in range(self.max_retries + 1):
+            self._require_consent()
             try:
                 t0 = time.perf_counter()
                 response = client.models.generate_content(
@@ -256,6 +279,15 @@ class PromptEnhancementEngine:
                 ) from exc
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
+        self._require_consent()
+        feedback = getattr(response, "prompt_feedback", None)
+        reason = getattr(feedback, "block_reason", None)
+        if reason and getattr(reason, "value", reason) != "BLOCKED_REASON_UNSPECIFIED":
+            raise OutputValidationError("Gemini blocked this request. Original text unchanged.")
+        for candidate in getattr(response, "candidates", None) or ():
+            finish = getattr(candidate, "finish_reason", None)
+            if finish and getattr(finish, "value", finish) != "STOP":
+                raise OutputValidationError("Gemini stopped early. Original text unchanged.")
         refined = self.validate_output(getattr(response, "text", None))
         if mode_id == "general" and mode.system_prompt == DEFAULT_GENERAL_SYSTEM_PROMPT:
             validate_general_rewrite(validated_draft, refined)
@@ -271,6 +303,7 @@ class PromptEnhancementEngine:
 
     def list_available_models(self, flash_only: bool = False) -> List[str]:
         """Query Google GenAI API for available Gemini model IDs on the stored BYOK key."""
+        self._require_consent()
         try:
             api_key = self.credential_manager.require_api_key()
         except CredentialNotConfiguredError as exc:
@@ -278,7 +311,9 @@ class PromptEnhancementEngine:
 
         client = self._client_factory(api_key, self.config.request_timeout_seconds)
         names: List[str] = []
+        self._require_consent()
         for model in client.models.list():
+            self._require_consent()
             raw_name = str(getattr(model, "name", "") or "")
             bare = raw_name.removeprefix("models/")
             if not bare or "image" in bare.lower() or "embedding" in bare.lower():

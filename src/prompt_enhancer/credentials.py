@@ -19,12 +19,18 @@ SERVICE_NAME = "WindowsPromptEnhancer"
 ACCOUNT_NAME = "gemini_api_key"
 
 PRIVACY_NOTICE_TEXT = (
-    "Windows Prompt Enhancer sends ONLY the text you explicitly highlight and trigger "
-    "via a configured hotkey to Google's Gemini API over HTTPS using your own API key (BYOK).\n\n"
-    "• No background keystroke logging or passive screen/clipboard monitoring occurs.\n"
-    "• Your API key is stored in Windows Credential Manager (never in plaintext .env files).\n"
-    "• Prompt drafts and refined responses are kept only in memory and are never written to log files.\n\n"
-    "Important: Do not submit passwords, API keys, or confidential data that may not leave your device."
+    "Use Gemini only for professional or business purposes, age 18+ in a supported region. "
+    "The EEA, Switzerland and UK require paid Gemini API services. Your usage may incur charges.\n\n"
+    "A refinement hotkey sends selected text and mode instructions (including custom prompts) "
+    "to Google over HTTPS using your key. Optional auto-select can send the entire field or "
+    "document in listed apps. Refreshing models also contacts Google. AI output may replace "
+    "your selection automatically. Check it for mistakes or harmful content.\n\n"
+    "Never submit secrets, personal or confidential information. Google may use unpaid inputs "
+    "and outputs for product improvement and human review. Paid services may retain data for "
+    "safety and legal purposes. Settings and custom instructions are saved locally. Your key "
+    "is stored in Windows Credential Manager. Clipboard data may be visible to other apps.\n\n"
+    "In Safety & system you can withdraw consent, remove the key separately or report AI output. "
+    "Withdrawal stops future requests. It cannot recall data already sent."
 )
 
 # Defensive pattern to scrub accidental secret tokens if a third-party library logs them.

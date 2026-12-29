@@ -1,6 +1,6 @@
-"""Reproducible Phase 3 PyInstaller build script for Windows Prompt Enhancer.
+"""Reproducible Phase 3 PyInstaller build script for PromptChord.
 
-Produces `dist/WindowsPromptEnhancer.exe` (windowless single-file executable by
+Produces `dist/PromptChord.exe` (windowless single-file executable by
 default, or `--onedir` for faster cold start) with an embedded multi-resolution
 icon and all Windows runtime hidden imports included.
 """
@@ -43,7 +43,7 @@ def build_pyinstaller_command(
         "--noconfirm",
         "--clean",
         "--name",
-        "WindowsPromptEnhancer",
+        "PromptChord",
         "--onedir" if onedir else "--onefile",
         "--console" if console else "--noconsole",
         "--icon",
@@ -54,8 +54,14 @@ def build_pyinstaller_command(
         str(PROJECT_ROOT / "build"),
         "--collect-data",
         "customtkinter",
+        "--additional-hooks-dir",
+        str(PROJECT_ROOT / "scripts" / "hooks"),
+        "--exclude-module",
+        "darkdetect._mac_detect",
         "--add-data",
         f"{PROJECT_ROOT / 'src' / 'prompt_enhancer' / 'fonts'};prompt_enhancer/fonts",
+        "--add-data",
+        f"{PROJECT_ROOT / 'src' / 'prompt_enhancer' / 'prism.png'};prompt_enhancer",
     ]
     for mod in HIDDEN_IMPORTS:
         cmd.extend(["--hidden-import", mod])
@@ -64,7 +70,7 @@ def build_pyinstaller_command(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Build standalone WindowsPromptEnhancer.exe")
+    parser = argparse.ArgumentParser(description="Build standalone PromptChord.exe")
     parser.add_argument(
         "--onedir",
         action="store_true",
@@ -87,9 +93,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return proc.returncode
 
     artifact = (
-        PROJECT_ROOT / "dist" / "WindowsPromptEnhancer" / "WindowsPromptEnhancer.exe"
+        PROJECT_ROOT / "dist" / "PromptChord" / "PromptChord.exe"
         if args.onedir
-        else PROJECT_ROOT / "dist" / "WindowsPromptEnhancer.exe"
+        else PROJECT_ROOT / "dist" / "PromptChord.exe"
     )
     print(f"\nBuild succeeded: {artifact}")
     return 0

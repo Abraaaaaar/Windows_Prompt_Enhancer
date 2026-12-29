@@ -161,7 +161,7 @@ def test_tray_icon_rendering_and_ico_export(tmp_path: Path) -> None:
     assert ico_path.stat().st_size > 0
 
 
-def test_tray_controller_state_transitions_and_dynamic_labels() -> None:
+def test_tray_controller_state_transitions_and_dynamic_labels(monkeypatch) -> None:
     state_flags = {"paused": False, "installed": False}
     tray = TrayController(
         model_name="gemini-3.5-flash-lite",
@@ -189,6 +189,9 @@ def test_tray_controller_state_transitions_and_dynamic_labels() -> None:
     assert "Paused" in tray._status_text()
     assert tray._pause_label() == "Resume Hotkeys"
     assert "Remove Start Menu Hotkey" in tray._launcher_label()
+    assert any("Start Menu Hotkey" in str(item.text) for item in tray._build_menu())
+    monkeypatch.setattr("prompt_enhancer.tray.package_family", lambda: "Local.Test")
+    assert not any("Start Menu Hotkey" in str(item.text) for item in tray._build_menu())
 
 
 def test_pipeline_emits_state_callbacks_for_tray_sync() -> None:
@@ -385,7 +388,7 @@ def test_llm_list_available_models_filters_non_text_models() -> None:
                 ]
 
     engine = PromptEnhancementEngine(
-        config=AppConfig(),
+        config=AppConfig(privacy_notice_accepted=True),
         credential_manager=FakeCreds(),  # type: ignore[arg-type]
         client_factory=lambda _k, _t: FakeClient(),  # type: ignore[arg-type]
     )
@@ -523,6 +526,51 @@ def ui_presenter(tmp_path_factory):
         presenter.root.destroy()
 
 
+def test_privacy_setup_needs_both_confirmations(ui_presenter):
+    import customtkinter as ctk
+    from unittest.mock import Mock
+
+    root = ui_presenter.root
+    cfg = AppConfig()
+    creds = Mock()
+    creds.has_api_key.return_value = True
+    results = []
+
+    def descendants(parent):
+        for child in parent.winfo_children():
+            yield child
+            yield from descendants(child)
+
+    def exercise(remaining=40):
+        dialog = root.grab_current()
+        if remaining and (dialog is None or not dialog.winfo_viewable()):
+            root.after(50, exercise, remaining - 1)
+            return
+        try:
+            dialog.update_idletasks()
+            widgets = list(descendants(dialog))
+            consent, eligible = [w for w in widgets if isinstance(w, ctk.CTkCheckBox)]
+            accept = next(w for w in widgets if isinstance(w, ctk.CTkButton)
+                          and w.cget("text") == "Accept & Continue")
+            results.append(all(w.winfo_ismapped() for w in (consent, eligible, accept)))
+            accept.invoke()
+            results.append(cfg.privacy_notice_accepted)
+            consent.select()
+            accept.invoke()
+            results.append(cfg.privacy_notice_accepted)
+            eligible.select()
+            accept.invoke()
+        finally:
+            if dialog.winfo_exists():
+                dialog.destroy()
+
+    root.after(250, exercise)
+    assert ui_presenter.show_first_run_setup(cfg, creds)
+    assert results == [True, False, False]
+    assert cfg.privacy_notice_accepted
+    creds.set_api_key.assert_not_called()
+
+
 def test_shortcut_reference_reflows_without_changing_bindings(tmp_path, ui_presenter):
     import customtkinter as ctk
     from prompt_enhancer.config import load_config, save_config
@@ -598,10 +646,16 @@ def test_context_help_navigation_and_wrapping(ui_presenter):
         root.destroy()
 
 
-def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_presenter) -> None:
+@pytest.mark.parametrize("packaged", [False, True])
+def test_real_tk_ui_surfaces_render_without_widget_errors(
+    tmp_path: Path, ui_presenter, monkeypatch, packaged
+) -> None:
     """Build every real CustomTkinter/Tk UI surface to catch widget attribute errors."""
     from prompt_enhancer.dashboard import DashboardWindow
     from prompt_enhancer.stats import SessionStats
+
+    if packaged:
+        monkeypatch.setattr("prompt_enhancer.dashboard.package_family", lambda: "Local.Test")
 
     class FakeCredMgr:
         def has_api_key(self) -> bool:
@@ -723,6 +777,7 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_pre
             assert item.detail.winfo_reqwidth() <= item.winfo_width()
             assert item.detail.winfo_rooty() + item.detail.winfo_height() <= dash._feedback_lbl.winfo_rooty()
         assert dash._key_status_lbl.winfo_ismapped()
+        assert ("Windows manages" in dash._shortcut_status_lbl.cget("text")) == packaged
         assert "Privacy Notice" in dash._key_status_lbl.cget("text")
         assert dash.config.to_dict() == before
         assert dash._feedback_lbl.cget("text") == feedback

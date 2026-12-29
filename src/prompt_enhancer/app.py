@@ -1,4 +1,4 @@
-"""Application lifecycle and CLI entrypoint for Windows Prompt Enhancer."""
+"""Application lifecycle and CLI entrypoint for PromptChord."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from prompt_enhancer.launcher import (
     uninstall_launcher_shortcut,
 )
 from prompt_enhancer.llm_client import PromptEnhancementEngine
+from prompt_enhancer.package_context import package_family
 from prompt_enhancer.pipeline import PipelineState, RefinementPipeline
 from prompt_enhancer.stats import SessionStats
 from prompt_enhancer.tray import TrayController, save_app_ico
@@ -260,7 +261,7 @@ class PromptEnhancerApp:
         self.hotkey_backend.register(bindings)
 
     def shutdown(self) -> None:
-        self.logger.info("Shutting down Windows Prompt Enhancer.")
+        self.logger.info("Shutting down PromptChord.")
         self.undo_manager.clear()
         if self.dashboard is not None:
             try:
@@ -277,7 +278,7 @@ class PromptEnhancerApp:
             self.presenter.request_shutdown()
 
     def _sync_launcher_shortcut(self) -> None:
-        if not self.config.register_launcher_shortcut:
+        if package_family() or not self.config.register_launcher_shortcut:
             return
         try:
             lnk_path = install_launcher_shortcut(
@@ -349,7 +350,7 @@ class PromptEnhancerApp:
             self.presenter.show_toast(
                 (f"Thinking adjusted to {self.config.thinking_level} for {self.config.model}."
                  if self.config.thinking_adjusted else
-                 f"Prompt Enhancer active ({hk.general_mode} / {hk.coding_mode})"),
+                 f"PromptChord active ({hk.general_mode} / {hk.coding_mode})"),
                 level="success",
                 duration_ms=2600,
             )
@@ -371,7 +372,7 @@ class PromptEnhancerApp:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Windows Prompt Enhancer — lightweight background prompt refinement utility."
+        description="PromptChord — lightweight background prompt refinement utility."
     )
     parser.add_argument(
         "--config",
@@ -415,6 +416,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Start minimized in the Windows system tray without opening the Dashboard window.",
     )
     args = parser.parse_args(argv)
+    if package_family() and (args.install_launcher or args.uninstall_launcher or args.desktop_shortcut):
+        parser.error("Windows manages shortcuts for the packaged application.")
 
     config, cfg_path = load_config(args.config)
 

@@ -16,6 +16,7 @@ from tests.test_phase1_phase2 import _make_pipeline
 
 
 def engine_for(cfg, output):
+    cfg.privacy_notice_accepted = True
     generate = Mock(return_value=SimpleNamespace(text=output))
     client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
     creds = Mock()

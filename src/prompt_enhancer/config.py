@@ -7,16 +7,20 @@ config files or `.env` files — they live exclusively in Windows Credential Man
 from __future__ import annotations
 
 import json
+import logging
 import os
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from prompt_enhancer.model_capabilities import compatible_level, validate_thinking
+from prompt_enhancer.package_context import local_state
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_THINKING_LEVEL = "minimal"
 DEFAULT_HOTKEY_BACKEND = "pynput"
+PRIVACY_NOTICE_VERSION = 2
 SUPPORTED_HOTKEY_BACKENDS = ("pynput", "keyboard")
 SUPPORTED_TOAST_POSITIONS = ("cursor", "corner")
 
@@ -183,6 +187,7 @@ class AppConfig:
             "auto_select_enabled": bool(self.auto_select_enabled),
             "auto_select_allowlist": list(self.auto_select_allowlist),
             "privacy_notice_accepted": bool(self.privacy_notice_accepted),
+            "privacy_notice_version": PRIVACY_NOTICE_VERSION,
             "request_timeout_seconds": float(self.request_timeout_seconds),
             "max_input_length": int(self.max_input_length),
             "max_output_length": int(self.max_output_length),
@@ -255,7 +260,10 @@ class AppConfig:
             modes=modes,
             auto_select_enabled=bool(raw.get("auto_select_enabled", False)),
             auto_select_allowlist=[str(x) for x in (raw.get("auto_select_allowlist") or [])],
-            privacy_notice_accepted=bool(raw.get("privacy_notice_accepted", False)),
+            privacy_notice_accepted=(
+                raw.get("privacy_notice_accepted") is True
+                and raw.get("privacy_notice_version") == PRIVACY_NOTICE_VERSION
+            ),
             request_timeout_seconds=float(
                 raw.get("request_timeout_seconds", defaults.request_timeout_seconds)
             ),
@@ -278,6 +286,11 @@ def default_config_path() -> Path:
     env_override = os.environ.get("WPE_CONFIG_PATH")
     if env_override:
         return Path(env_override)
+    state = local_state()
+    return state / "config.json" if state else _unpackaged_config_path()
+
+
+def _unpackaged_config_path() -> Path:
     appdata = os.environ.get("APPDATA")
     if appdata:
         return Path(appdata) / "WindowsPromptEnhancer" / "config.json"
@@ -290,6 +303,18 @@ def load_config(path: Optional[Path] = None, create_if_missing: bool = True) -> 
     if not cfg_path.exists():
         cfg = AppConfig()
         if create_if_missing:
+            if path is None and not os.environ.get("WPE_CONFIG_PATH") and local_state():
+                legacy = _unpackaged_config_path()
+                if legacy.is_file():
+                    # Import validated preferences only. Never edit the standalone copy.
+                    try:
+                        cfg, _ = load_config(legacy, create_if_missing=False)
+                    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+                        logging.getLogger(__name__).warning(
+                            "Could not import standalone settings. Using package defaults."
+                        )
+                    cfg.privacy_notice_accepted = False
+                    cfg.register_launcher_shortcut = False
             save_config(cfg, cfg_path)
         return cfg, cfg_path
     raw = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -304,7 +329,13 @@ def save_config(config: AppConfig, path: Optional[Path] = None) -> Path:
     config.validate()
     cfg_path = path or default_config_path()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cfg_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(config.to_dict(), indent=2) + "\n", encoding="utf-8")
-    tmp_path.replace(cfg_path)
+    # Two launchers can load settings before the single-instance guard runs.
+    temp = tempfile.NamedTemporaryFile(dir=cfg_path.parent, delete=False, mode="w", encoding="utf-8")
+    tmp_path = Path(temp.name)
+    try:
+        with temp:
+            temp.write(json.dumps(config.to_dict(), indent=2) + "\n")
+        tmp_path.replace(cfg_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
     return cfg_path

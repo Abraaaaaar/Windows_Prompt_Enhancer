@@ -24,6 +24,7 @@ dev = [
 ]
 build = [
     "pyinstaller>=6.0.0",
+    "tzdata",
 ]
 
 [project.scripts]
@@ -33,7 +34,7 @@ prompt-enhancer = "prompt_enhancer.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-prompt_enhancer = ["fonts/*.ttf", "fonts/OFL.txt"]
+prompt_enhancer = ["fonts/*.ttf", "fonts/OFL.txt", "prism.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

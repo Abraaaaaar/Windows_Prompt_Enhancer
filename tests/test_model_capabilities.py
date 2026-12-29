@@ -92,7 +92,7 @@ def test_hot_reload_during_retry_keeps_validated_pair(monkeypatch):
         SimpleNamespace(text="Rewrite the draft."),
     ]
     def reload_config(_delay):
-        engine.config = AppConfig(model=FLASH, thinking_level="low")
+        engine.config = AppConfig(model=FLASH, thinking_level="low", privacy_notice_accepted=True)
 
     monkeypatch.setattr("prompt_enhancer.llm_client.time.sleep", reload_config)
     assert engine.enhance("draft", "general").model == LITE

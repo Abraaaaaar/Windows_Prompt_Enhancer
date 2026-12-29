@@ -19,6 +19,8 @@ import copy
 import re
 import threading
 import tkinter as tk
+import webbrowser
+from tkinter import messagebox
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -32,9 +34,11 @@ from prompt_enhancer.config import (
     SUPPORTED_HOTKEY_BACKENDS,
     SUPPORTED_TOAST_POSITIONS,
     default_modes,
+    save_config,
 )
-from prompt_enhancer.credentials import CredentialManager
+from prompt_enhancer.credentials import CredentialManager, PRIVACY_NOTICE_TEXT
 from prompt_enhancer.model_capabilities import compatible_level, thinking_options
+from prompt_enhancer.package_context import package_family
 from prompt_enhancer.stats import SessionStats
 from prompt_enhancer.theme import COLORS, PILL_STYLES, RADIUS, SPACING, TYPOGRAPHY, content_family
 from prompt_enhancer.tray import create_main_logo_image
@@ -372,7 +376,7 @@ class DashboardWindow:
         ctk.set_default_color_theme("blue")
 
         win = ctk.CTkToplevel(self._root)
-        win.title("Windows Prompt Enhancer")
+        win.title("PromptChord")
         win.geometry("980x668")
         win.minsize(880, 580)
         win.configure(fg_color=COLORS.bg_canvas)
@@ -410,13 +414,13 @@ class DashboardWindow:
         title_col.pack(side="left", fill="x")
         ctk.CTkLabel(
             title_col,
-            text="Prompt Enhancer",
+            text="PromptChord",
             font=_font(15, "bold"),
             text_color=COLORS.text_primary,
         ).pack(anchor="w")
         ctk.CTkLabel(
             title_col,
-            text="v0.1  •  Windows Utility",
+            text="Better prompts. One shortcut.",
             font=_font(TYPOGRAPHY.size_caption),
             text_color=COLORS.text_muted,
         ).pack(anchor="w")
@@ -434,7 +438,7 @@ class DashboardWindow:
         nav_items = [
             ("model", "◈   Model & Stats"),
             ("modes", "≡   Modes & Prompts"),
-            ("hotkeys", "⌘   Hotkeys & Settings"),
+            ("hotkeys", "↔   Hotkeys & Settings"),
             ("safety", "◎   Safety & System"),
         ]
         self._nav_buttons = {}
@@ -1296,10 +1300,15 @@ class DashboardWindow:
         sys_card = _make_card(page)
         sys_card.pack(fill="x")
 
-        self._help["shortcuts"] = ContextHelp(
-            sys_card, page, "Windows shortcuts",
+        packaged = bool(package_family())
+        shortcut_help = (
+            "Open the app from Start after quitting. The activation hotkey works while the app is running."
+            if packaged else
             "The Start menu and desktop shortcuts launch the app or bring it to the front. Removing "
-            "shortcuts keeps the app and its settings.",
+            "shortcuts keeps the app and its settings."
+        )
+        self._help["shortcuts"] = ContextHelp(
+            sys_card, page, "Windows shortcuts", shortcut_help,
             section=True,
         )
         self._help["shortcuts"].pack(fill="x", padx=SPACING.lg, pady=(SPACING.lg, 2))
@@ -1314,31 +1323,32 @@ class DashboardWindow:
 
         sys_row = ctk.CTkFrame(sys_card, fg_color="transparent")
         sys_row.pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.lg))
-        ctk.CTkButton(
-            sys_row,
-            text="Install Start Menu + Desktop",
-            height=34,
-            corner_radius=RADIUS.sm,
-            fg_color=COLORS.accent,
-            hover_color=COLORS.accent_hover,
-            text_color=COLORS.accent_text,
-            font=_font(TYPOGRAPHY.size_label, "bold"),
-            command=lambda: self._handle_shortcut_action(install=True),
-        ).pack(side="left", padx=(0, SPACING.sm))
+        if not packaged:
+            ctk.CTkButton(
+                sys_row,
+                text="Install Start Menu + Desktop",
+                height=34,
+                corner_radius=RADIUS.sm,
+                fg_color=COLORS.accent,
+                hover_color=COLORS.accent_hover,
+                text_color=COLORS.accent_text,
+                font=_font(TYPOGRAPHY.size_label, "bold"),
+                command=lambda: self._handle_shortcut_action(install=True),
+            ).pack(side="left", padx=(0, SPACING.sm))
 
-        ctk.CTkButton(
-            sys_row,
-            text="Remove Shortcuts",
-            height=34,
-            corner_radius=RADIUS.sm,
-            fg_color=COLORS.btn_secondary,
-            hover_color=COLORS.btn_secondary_hover,
-            border_width=1,
-            border_color=COLORS.border_default,
-            text_color=COLORS.text_secondary,
-            font=_font(TYPOGRAPHY.size_label),
-            command=lambda: self._handle_shortcut_action(install=False),
-        ).pack(side="left", padx=(0, SPACING.sm))
+            ctk.CTkButton(
+                sys_row,
+                text="Remove Shortcuts",
+                height=34,
+                corner_radius=RADIUS.sm,
+                fg_color=COLORS.btn_secondary,
+                hover_color=COLORS.btn_secondary_hover,
+                border_width=1,
+                border_color=COLORS.border_default,
+                text_color=COLORS.text_secondary,
+                font=_font(TYPOGRAPHY.size_label),
+                command=lambda: self._handle_shortcut_action(install=False),
+            ).pack(side="left", padx=(0, SPACING.sm))
 
         ctk.CTkButton(
             sys_row,
@@ -1353,6 +1363,26 @@ class DashboardWindow:
             font=_font(TYPOGRAPHY.size_label),
             command=self._on_open_config_file,
         ).pack(side="right")
+
+        privacy = _make_card(page)
+        privacy.pack(fill="x", pady=(SPACING.md, 0))
+        ctk.CTkLabel(
+            privacy, text="Privacy and AI output", text_color=COLORS.text_primary,
+            font=_content_font(TYPOGRAPHY.size_section),
+        ).pack(anchor="w", padx=SPACING.lg, pady=SPACING.sm)
+        actions = ctk.CTkFrame(privacy, fg_color="transparent")
+        actions.pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.md))
+        for label, action in (
+            ("Privacy notice", lambda: messagebox.showinfo(
+                "Gemini privacy notice", PRIVACY_NOTICE_TEXT, parent=self._win)),
+            ("Withdraw consent", self._withdraw_consent),
+            ("Report AI output", self._report_ai_output),
+        ):
+            ctk.CTkButton(
+                actions, text=label, command=action, width=130, height=34,
+                fg_color=COLORS.btn_secondary, hover_color=COLORS.btn_secondary_hover,
+                text_color=COLORS.text_primary, font=_content_font(TYPOGRAPHY.size_label),
+            ).pack(side="left", padx=(0, SPACING.sm))
 
         return page
 
@@ -1448,8 +1478,8 @@ class DashboardWindow:
                     self._set_feedback(f"Loaded {len(models)} models from your Gemini API key.", COLORS.success)
 
                 self._root.after(0, _apply)
-            except Exception as exc:
-                message = f"Model refresh failed: {exc}"
+            except Exception:
+                message = "Model refresh failed. Check privacy consent, key and connection."
                 self._root.after(0, lambda: self._set_feedback(message, COLORS.error))
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -1650,11 +1680,45 @@ class DashboardWindow:
                 text_color=COLORS.success if has_key else COLORS.warning,
             )
         if self._shortcut_status_lbl is not None and self._shortcut_status_lbl.winfo_exists():
+            if package_family():
+                self._shortcut_status_lbl.configure(text="Windows manages the Start menu entry.")
+                return
             sm = "Installed" if self._is_start_menu_installed() else "Not installed"
             dk = "Installed" if self._is_desktop_installed() else "Not installed"
             self._shortcut_status_lbl.configure(
                 text=f"Start Menu ({self.config.hotkeys.activate_app}): {sm}   •   Desktop Icon: {dk}"
             )
+
+    def _withdraw_consent(self) -> None:
+        if not messagebox.askokcancel(
+            "Withdraw consent?",
+            "Stop new Gemini requests? Already sent data cannot be recalled. Your key stays "
+            "in Windows Credential Manager until you remove it. Restart to review consent again.",
+            parent=self._win,
+        ):
+            return
+        # Shared by the dashboard, pipeline and engine. Disable even if persistence fails.
+        self.config.privacy_notice_accepted = False
+        self._refresh_security_labels()
+        try:
+            save_config(self.config, self.config_path)
+        except OSError:
+            self._set_feedback("Sharing off for this session only. Could not save settings.", COLORS.error)
+            return
+        self._set_feedback("Gemini sharing off. Restart to review consent.", COLORS.info)
+
+    def _report_ai_output(self) -> None:
+        if messagebox.askokcancel(
+            "Open a public GitHub issue?",
+            "Anyone can read public reports. Describe the problem in general terms only. "
+            "Do not include prompts, responses, screenshots, keys or personal information. "
+            "No app data is attached. You decide whether to submit the issue on GitHub.",
+            parent=self._win,
+        ):
+            if not webbrowser.open(
+                "https://github.com/Abraaaaaar/Windows_Prompt_Enhancer/issues/new?title=AI%20output%20report"
+            ):
+                self._set_feedback("Open the project’s GitHub Issues page to report AI output.", COLORS.warning)
 
     def _save_api_key(self) -> None:
         key = self._new_key_var.get().strip()

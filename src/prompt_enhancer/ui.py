@@ -17,6 +17,7 @@ import logging
 from pathlib import Path
 import queue
 import tkinter as tk
+import webbrowser
 from typing import Callable, Optional, Protocol
 
 import customtkinter as ctk
@@ -169,7 +170,7 @@ class TkStatusPresenter:
         except Exception:
             self._root = tk.Tk()
         self._root.withdraw()
-        self._root.title("Windows Prompt Enhancer")
+        self._root.title("PromptChord")
         apply_window_icon(self._root, self._icon_path, is_root=True)
 
         self._toast_win: Optional[tk.Toplevel] = None
@@ -201,15 +202,17 @@ class TkStatusPresenter:
         accepted = {"ok": False}
 
         dialog = ctk.CTkToplevel(self._root)
-        dialog.title("Windows Prompt Enhancer — Setup & Privacy")
-        dialog.geometry("580x540")
-        dialog.resizable(False, False)
+        dialog.title("PromptChord — Setup & Privacy")
+        dialog.geometry("640x590")
+        dialog.resizable(True, True)
         dialog.configure(fg_color=COLORS.bg_canvas)
         dialog.attributes("-topmost", True)
         apply_window_icon(dialog, self._icon_path, dialog=True)
 
         container = ctk.CTkFrame(dialog, fg_color="transparent")
         container.pack(fill="both", expand=True, padx=SPACING.xxl, pady=SPACING.xl)
+        btn_row = ctk.CTkFrame(container, fg_color="transparent")
+        btn_row.pack(fill="x", side="bottom", pady=(SPACING.xs, 0))
 
         # Header badge + title
         badge = ctk.CTkLabel(
@@ -226,17 +229,21 @@ class TkStatusPresenter:
 
         ctk.CTkLabel(
             container,
-            text="Welcome to Windows Prompt Enhancer",
+            text="Welcome to PromptChord",
             font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_page_title, weight="bold"),
             text_color=COLORS.text_primary,
         ).pack(anchor="w", pady=(0, SPACING.xs))
 
-        ctk.CTkLabel(
-            container,
-            text="Review external API transmission details and store your Gemini key securely.",
-            font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_label),
-            text_color=COLORS.text_muted,
-        ).pack(anchor="w", pady=(0, SPACING.lg))
+        links = ctk.CTkFrame(container, fg_color="transparent")
+        links.pack(anchor="w", pady=(0, SPACING.sm))
+        for label, url in (
+            ("Gemini API terms", "https://ai.google.dev/gemini-api/terms"),
+            ("Supported regions", "https://ai.google.dev/gemini-api/docs/available-regions"),
+        ):
+            ctk.CTkButton(
+                links, text=label, command=lambda link=url: webbrowser.open(link),
+                fg_color=COLORS.btn_secondary, text_color=COLORS.text_primary,
+            ).pack(side="left", padx=(0, SPACING.sm))
 
         # Privacy card with 1px hairline border
         notice_card = ctk.CTkFrame(
@@ -266,7 +273,7 @@ class TkStatusPresenter:
         consent_var = tk.BooleanVar(value=config.privacy_notice_accepted)
         ctk.CTkCheckBox(
             container,
-            text="I understand explicitly selected text is sent to Google's Gemini API.",
+            text="I consent to the described data sharing with Google Gemini.",
             variable=consent_var,
             font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_label, weight="bold"),
             text_color=COLORS.text_primary,
@@ -275,6 +282,14 @@ class TkStatusPresenter:
             border_color=COLORS.border_strong,
             checkmark_color=COLORS.accent_text,
         ).pack(anchor="w", pady=(SPACING.xs, SPACING.lg))
+
+        eligible = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            container, variable=eligible,
+            text="I’m 18+, using Gemini for work in an eligible region with the required plan.",
+            font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_label),
+            text_color=COLORS.text_primary,
+        ).pack(anchor="w", pady=(0, SPACING.sm))
 
         # Credential section
         key_card = ctk.CTkFrame(
@@ -321,14 +336,14 @@ class TkStatusPresenter:
         )
         error_label.pack(anchor="w", pady=(0, SPACING.sm))
 
-        btn_row = ctk.CTkFrame(container, fg_color="transparent")
-        btn_row.pack(fill="x", side="bottom", pady=(SPACING.xs, 0))
-
         def on_save() -> None:
             if not consent_var.get():
                 error_label.configure(
                     text="Please confirm the privacy disclosure before continuing."
                 )
+                return
+            if not eligible.get():
+                error_label.configure(text="Confirm age, professional use, region and plan eligibility.")
                 return
             entered = key_var.get().strip()
             if entered:

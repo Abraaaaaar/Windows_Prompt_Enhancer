@@ -13,32 +13,32 @@ from typing import Dict, Tuple
 @dataclass(frozen=True)
 class ColorTokens:
     # Opaque client surfaces stay legible independently of the desktop backdrop.
-    bg_canvas: str = "#0D1016"
-    bg_sidebar: str = "#141821"
-    bg_titlebar: str = "#141821"
-    bg_topbar: str = "#12161E"
-    bg_surface: str = "#181D27"
+    bg_canvas: str = "#09090B"
+    bg_sidebar: str = "#131315"
+    bg_titlebar: str = "#131315"
+    bg_topbar: str = "#101012"
+    bg_surface: str = "#18181B"
     bg_surface_raised: str = "#1E1E24"
     bg_surface_hover: str = "#26262E"
     bg_input: str = "#040406"
-    bg_toast: str = "#191F2B"
+    bg_toast: str = "#19191C"
 
-    bg_metric: str = "#1C2331"
-    bg_keycap: str = "#252E3E"
-    keycap_edge: str = "#485871"
-    glass_edge: str = "#414F65"
-    highlight: str = "#A9C5FF"
+    bg_metric: str = "#1E1E22"
+    bg_keycap: str = "#27272A"
+    keycap_edge: str = "#52525B"
+    glass_edge: str = "#45454C"
+    highlight: str = "#D4D4D8"
 
     # Crisp 1px neutral zinc hairlines
     border_subtle: str = "#222228"
-    surface_edge: str = "#2D3544"
+    surface_edge: str = "#303036"
     border_default: str = "#2C2C35"
     border_strong: str = "#3E3E4A"
 
     # High-contrast neutral text ramp
     text_primary: str = "#FAFAFA"
     text_secondary: str = "#C4C4CC"
-    text_muted: str = "#A2ADC1"
+    text_muted: str = "#A1A1AA"
     text_disabled: str = "#52525C"
 
     # Monochrome Antigravity primary action (crisp white pill, pitch-black ink)
