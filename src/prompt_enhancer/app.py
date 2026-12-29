@@ -336,7 +336,7 @@ class PromptEnhancerApp:
                 self.config_path,
             )
             self.logger.info(
-                "Hotkeys: General=%s | Coding=%s | Undo=%s | Pause=%s | Activate=%s | Exit=%s",
+                "Hotkeys: General=%s | Detailed=%s | Undo=%s | Pause=%s | Activate=%s | Exit=%s",
                 hk.general_mode,
                 hk.coding_mode,
                 hk.undo,

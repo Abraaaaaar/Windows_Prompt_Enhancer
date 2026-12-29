@@ -23,7 +23,7 @@ Agreed design direction: retain the focused prompt-enhancement utility, using Go
 
 #### UI 3 — Main-page text typography
 
-- [ ] Use **Inter Regular (weight 400)** for ordinary interface text throughout the main content area, including the General, Coding, Undo and Pause labels. Preserve appropriate distinct styling for actual code, technical identifiers and key combinations. Do not alter prompt content or code to change its typography.
+- [ ] Use **Inter Regular (weight 400)** for ordinary interface text throughout the main content area, including the General, Detailed, Undo and Pause labels. Preserve appropriate distinct styling for actual code, technical identifiers and key combinations. Do not alter prompt content or code to change its typography.
 - [ ] Keep keyboard combinations visually distinguishable, e.g. using compact keycaps or a restrained monospace treatment for shortcuts only.
 - [ ] Leave the typography of the left-sidebar navigation (Model & Stats, Modes & Prompts, Hotkeys & Settings, Safety & System) unchanged for now. Do not implicitly redesign these fonts as part of this item.
 
@@ -39,7 +39,7 @@ Agreed design direction: retain the focused prompt-enhancement utility, using Go
 
 #### UI 6 — Compact shortcut reference
 
-- [ ] Replace the long text strip below the dashboard statistics with four compact groups: General, Coding, Undo and Pause. Use Inter Regular 400 for action labels and distinct compact keyboard-style keycaps for each actual shortcut.
+- [ ] Replace the long text strip below the dashboard statistics with four compact groups: General, Detailed, Undo and Pause. Use Inter Regular 400 for action labels and distinct compact keyboard-style keycaps for each actual shortcut.
 - [ ] Display current configured hotkeys dynamically. Do not change hotkey bindings or behavior as part of this visual redesign. Use a compact row or responsive wrap, not oversized cards.
 
 #### Implementation constraints
@@ -55,7 +55,7 @@ Agreed design direction: retain the focused prompt-enhancement utility, using Go
 - [ ] Preserve genuine questions as improved questions intended for the destination AI; do not reject all question marks or answer those questions. Return only the rewritten prompt, with no conversational preamble or commentary.
 - [ ] Review `src/prompt_enhancer/llm_client.py` output validation, which currently enforces only a non-empty bounded response. Add safe handling for semantic regressions without overwriting the user's draft with an inappropriate response.
 - [ ] Regression example: “This cat is good, change its color.” → “Change the cat's color to [desired color], while preserving its existing appearance.” Never return “What color would you like?”
-- [ ] Add tests for incomplete instructions, genuine questions, simple editing requests, and requests containing embedded instructions. Preserve Coding Mode behavior and verify clipboard/undo safety after changes.
+- [ ] Add tests for incomplete instructions, genuine questions, simple editing requests, and requests containing embedded instructions. Preserve Detailed Mode behavior and verify clipboard/undo safety after changes.
 
 
 ### 3. Model-aware thinking settings
@@ -64,7 +64,7 @@ Agreed design direction: retain the focused prompt-enhancement utility, using Go
 - [ ] Gemini 3.8 Flash supports Low, Medium and High, not Minimal. When switching to 3.8 Flash with Minimal selected, safely select Low, show a concise notification explaining the adjustment, and persist the valid combination. See [official model documentation](https://aistudio.google.com/docs/models/gemini-3.8-flash).
 - [ ] Evidence: the original `spikes/prompt_benchmark.py` defaulted to 3.8 Flash + Minimal, while the published `reports/phase0_benchmark_report.md` used 3.5 Flash-Lite + Minimal. The exact historical error logs are not available; the unsupported combination is a verified compatibility risk, not proof of every earlier issue.
 - [ ] Test model switches in both directions, configuration reload, unsupported combinations, and API failure recovery. Avoid sending known-invalid requests; preserve the original draft and clipboard on failure.
-- [ ] Compare 3.5 Flash-Lite/Minimal with 3.8 Flash/Low using identical real-world General and Coding prompts and the proposed rewrite instructions. Measure intent preservation, unwanted clarifications, conciseness, reliability, latency and token usage. Retain the current default until the owner selects a model based on the results; High thinking is optional for complex prompts, not the default.
+- [ ] Compare 3.5 Flash-Lite/Minimal with 3.8 Flash/Low using identical real-world General and Detailed prompts and the proposed rewrite instructions. Measure intent preservation, unwanted clarifications, conciseness, reliability, latency and token usage. Retain the current default until the owner selects a model based on the results; High thinking is optional for complex prompts, not the default.
 - [ ] During comparison, verify current project-specific request-per-minute, input-token-per-minute and request-per-day quotas using the [Google AI Studio rate-limit dashboard](https://aistudio.google.com/usage?timeRange=last-28-days&tab=rate-limit). Evaluate whether Flash-Lite for frequent general rewrites and 3.8 Flash/Low for occasional complex coding prompts is appropriate; this is a recommendation to test, not an approved default change. Higher thinking may increase latency and billed output tokens. Handle quota errors gracefully without repeated immediate retries or losing selected text. Do not hard-code personal account limits or usage figures.
 
 
@@ -83,7 +83,7 @@ A lightweight, privacy-first Windows desktop utility in Python that transforms e
 
 ## Highlights
 
-- **In-Place Refinement with Safety Guardrails:** Highlight draft text anywhere and press `Ctrl + Alt + P` (**General Mode**) or `Ctrl + Alt + C` (**Coding / Antigravity Mode** — structured into **Goal**, **Context**, **Constraints**, and **Acceptance Criteria**).
+- **In-Place Refinement with Safety Guardrails:** Highlight draft text anywhere and press `Ctrl + Alt + P` (**General Mode**) or `Ctrl + Alt + C` (**Detailed Mode** — structured into **Goal**, **Context**, **Constraints**, and **Acceptance Criteria**).
 - **Non-Destructive Explicit Selection Default:** `auto_select_enabled` defaults to `false` (no blind `Ctrl+A` overwrites). Per-app `Ctrl+A` fallback is strictly opt-in via an explicit executable allowlist.
 - **Transactional Win32 Clipboard Protection:** Tracks `GetClipboardSequenceNumber()`, snapshots and restores multi-format payloads (plain text, HTML, RTF, DIB, HDROP), sets Windows Clipboard History & Cloud Sync exclusion flags (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory=0`, `CanUploadToCloudClipboard=0`), and skips restoration if you copy something new mid-request.
 - **Pre-Paste Focus & Draft Integrity Checks:** Verifies active window identity (`HWND` + `PID`), clipboard sequence, and `GetLastInputInfo` before pasting. If you switch windows or edit your draft mid-request, auto-paste aborts cleanly and opens a **Manual Insertion Fallback Dialog**.
@@ -127,7 +127,7 @@ On first launch, check the privacy notice and paste your Gemini API key — it i
 
 ### Quick Usage
 1. Highlight any rough text in Notepad, VS Code, Chrome, Discord, Slack, or Antigravity.
-2. Press **`Ctrl + Alt + P`** (General Mode) or **`Ctrl + Alt + C`** (Coding Mode).
+2. Press **`Ctrl + Alt + P`** (General Mode) or **`Ctrl + Alt + C`** (Detailed Mode).
 3. Wait ~1–3 seconds — your text is refined in place while your previous clipboard is safely preserved.
 
 ---
@@ -244,7 +244,7 @@ Before building the desktop loop, a 24-prompt benchmark dataset ([benchmark_data
 | Action | Default Hotkey | Behavior |
 | --- | --- | --- |
 | **General Mode** | `Ctrl + Alt + P` | Rewrites highlighted draft into a clear, proportional prompt. |
-| **Coding / Antigravity Mode** | `Ctrl + Alt + C` | Structures draft into **Goal**, **Context**, **Constraints**, and **Acceptance Criteria**. |
+| **Detailed Mode** | `Ctrl + Alt + C` | Structures draft into **Goal**, **Context**, **Constraints**, and **Acceptance Criteria**. |
 | **Gated Undo** | `Ctrl + Alt + Z` | Highlight the pasted refined prompt in the original window to restore your original draft. |
 | **Pause / Resume** | `Ctrl + Alt + X` | Temporarily suppresses refinement & undo hotkeys. |
 | **Activate / Turn On** | `Ctrl + Alt + O` | Resumes a paused instance or launches silently via the Start Menu shortcut when stopped. |

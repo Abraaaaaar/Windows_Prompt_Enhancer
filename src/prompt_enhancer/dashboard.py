@@ -5,7 +5,7 @@ aesthetic — layered dark surfaces, 1px hairline borders, restrained accent
 lighting, and generous spacing across four panels:
 1. Model & Stats: model selector (+ live Refresh Models), creativity/temperature
    slider, thinking level, active shortcut reference, and volatile session stats.
-2. Modes & Prompts: edit General/Coding system prompts and create/edit/delete
+2. Modes & Prompts: edit General/Detailed system prompts and create/edit/delete
    custom prompt modes with optional global hotkeys.
 3. Hotkeys & Settings: visual hotkey editor, backend, toast position, and
    timeout/length guardrails with instant live hot-reload.
@@ -107,7 +107,7 @@ def _key_names(binding: str) -> tuple[str, ...]:
 class ShortcutReference(ctk.CTkFrame):
     """Read-only summary. Wrap whole actions together with their keys."""
 
-    ACTIONS = (("general_mode", "General"), ("coding_mode", "Coding"),
+    ACTIONS = (("general_mode", "General"), ("coding_mode", "Detailed"),
                ("undo", "Undo"), ("pause_toggle", "Pause"))
 
     def __init__(self, parent):
@@ -854,8 +854,7 @@ class DashboardWindow:
 
         self._mode_selector = ctk.CTkOptionMenu(
             select_row,
-            values=list(self.config.modes.keys()),
-            command=self._load_mode_into_editor,
+            values=[""],
             width=210,
             height=34,
             corner_radius=RADIUS.sm,
@@ -1040,7 +1039,7 @@ class DashboardWindow:
 
         hk_fields = [
             ("general_mode", "General Mode"),
-            ("coding_mode", "Coding Mode"),
+            ("coding_mode", "Detailed Mode"),
             ("undo", "Gated Undo"),
             ("pause_toggle", "Pause / Resume"),
             ("activate_app", "Activate"),
@@ -1502,8 +1501,19 @@ class DashboardWindow:
         if self._selected_mode_id not in self.config.modes:
             self._selected_mode_id = mode_ids[0]
         if self._mode_selector is not None and self._mode_selector.winfo_exists():
-            self._mode_selector.configure(values=mode_ids)
-            self._mode_selector.set(self._selected_mode_id)
+            options = {}
+            for mode_id, mode in self.config.modes.items():
+                title = mode.label or mode_id
+                while title in options:
+                    title = f"{title} ({mode_id})"
+                options[title] = mode_id
+                if mode_id == self._selected_mode_id:
+                    selected_title = title
+            self._mode_selector.configure(
+                values=list(options),
+                command=lambda title: self._load_mode_into_editor(options[title]),
+            )
+            self._mode_selector.set(selected_title)
         self._load_mode_into_editor(self._selected_mode_id)
 
     def _load_mode_into_editor(self, mode_id: str) -> None:
@@ -1599,14 +1609,14 @@ class DashboardWindow:
         mode_id = self._selected_mode_id
         defaults = default_modes()
         if mode_id not in defaults:
-            self._set_feedback("Reset is only available for built-in General / Coding modes.", COLORS.warning)
+            self._set_feedback("Reset is only available for built-in General / Detailed modes.", COLORS.warning)
             return
         new_cfg = copy.deepcopy(self.config)
         new_cfg.modes[mode_id] = defaults[mode_id]
         self._on_apply_config(new_cfg)
         self.config = new_cfg
-        self._load_mode_into_editor(mode_id)
-        self._set_feedback(f"Reset '{mode_id}' system prompt to default.", COLORS.success)
+        self._refresh_mode_selector()
+        self._set_feedback(f"Reset '{defaults[mode_id].label}' system prompt to default.", COLORS.success)
 
     # Hotkeys & settings handler
     def _save_hotkeys_settings(self) -> None:

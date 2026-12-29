@@ -120,7 +120,7 @@ def default_modes() -> Dict[str, ModeDefinition]:
         ),
         "coding": ModeDefinition(
             id="coding",
-            label="Coding / Antigravity Mode",
+            label="Detailed Mode",
             system_prompt=DEFAULT_CODING_SYSTEM_PROMPT,
         ),
     }
@@ -233,10 +233,13 @@ class AppConfig:
                     raw_prompt = DEFAULT_GENERAL_SYSTEM_PROMPT
                 elif mode_id == "coding" and raw_prompt == _LEGACY_CODING_SYSTEM_PROMPT:
                     raw_prompt = DEFAULT_CODING_SYSTEM_PROMPT
+                label = str(mode_val.get("label", base.label if base else mode_id.title()))
+                if mode_id == "coding" and label in ("Coding / Antigravity Mode", "Coding Mode"):
+                    label = defaults.modes["coding"].label
                 raw_hotkey = mode_val.get("hotkey")
                 modes[mode_id] = ModeDefinition(
                     id=str(mode_val.get("id", mode_id)),
-                    label=str(mode_val.get("label", base.label if base else mode_id.title())),
+                    label=label,
                     system_prompt=raw_prompt,
                     hotkey=str(raw_hotkey).strip() if raw_hotkey else None,
                 )

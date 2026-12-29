@@ -656,6 +656,11 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_pre
         )
         dash._build_window()
         dash._sync_from_config()
+        assert "Detailed Mode" in dash._mode_selector.cget("values")
+        dash._mode_selector.cget("command")("Detailed Mode")
+        assert dash._selected_mode_id == "coding"
+        assert dash._mode_hotkey_var.get() == dash.config.hotkeys.coding_mode
+        dash._mode_selector.cget("command")("General Mode")
         from prompt_enhancer.theme import content_family
 
         for widget in [*dash._stat_labels.values(), dash._temp_value_lbl, dash._topbar_crumb_lbl]:
