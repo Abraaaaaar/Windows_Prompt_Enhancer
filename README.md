@@ -1,5 +1,26 @@
 # Windows Prompt Enhancer
 
+## Development roadmap (work branch)
+
+> Planning only. This branch is based on `main` and is intended for the next development cycle. No runtime behavior changes have been implemented here yet. Do not merge into `main` until the owner reviews and approves the implementation.
+
+### 1. Modernize the desktop UI
+
+- [ ] Use Google Antigravity's desktop visual design as inspiration, without replicating its IDE/editor/terminal functionality. Keep the application focused on in-place prompt enhancement.
+- [ ] Redesign the dashboard with restrained near-black/charcoal surfaces, subtle borders, compact navigation, consistent icons, clear typography, restrained accent color and adequate spacing.
+- [ ] Make active/paused status, hotkeys, modes, model controls and settings easy to discover. Preserve all existing functionality and configuration, clipboard protection, undo, privacy safeguards and hot-reload behavior.
+- [ ] Review the existing `src/prompt_enhancer/dashboard.py`, `theme.py` and `ui.py` before implementation. Create visual mockups and get owner feedback before committing to a particular UI architecture.
+
+### 2. General Mode: rewrite, never converse
+
+- [ ] Fix cases where General Mode answers the draft or asks a clarification question instead of returning the refined prompt.
+- [ ] Review `DEFAULT_GENERAL_SYSTEM_PROMPT` in `src/prompt_enhancer/config.py`, including existing custom mode configuration migration. Preserve the original request, intent, language and facts; use a concise placeholder for missing details instead of inventing them or asking the user.
+- [ ] Preserve genuine questions as improved questions intended for the destination AI; do not reject all question marks or answer those questions. Return only the rewritten prompt, with no conversational preamble or commentary.
+- [ ] Review `src/prompt_enhancer/llm_client.py` output validation, which currently enforces only a non-empty bounded response. Add safe handling for semantic regressions without overwriting the user's draft with an inappropriate response.
+- [ ] Regression example: “This cat is good, change its color.” → “Change the cat's color to [desired color], while preserving its existing appearance.” Never return “What color would you like?”
+- [ ] Add tests for incomplete instructions, genuine questions, simple editing requests, and requests containing embedded instructions. Preserve Coding Mode behavior and verify clipboard/undo safety after changes.
+
+
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Platform Windows 11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)](#download--installation)
 [![Google GenAI SDK](https://img.shields.io/badge/LLM-google--genai%20(Gemini%20Flash)-111115?style=flat-square)](https://ai.google.dev/)
