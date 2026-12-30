@@ -5,7 +5,7 @@ import pytest
 
 from prompt_enhancer import launcher
 from prompt_enhancer.tray import create_main_logo_image
-from scripts.build_exe import build_pyinstaller_command
+from scripts.build_exe import VERSION_PATH, build_pyinstaller_command, windows_version_resource
 from scripts.build_msix import APP
 
 
@@ -20,17 +20,34 @@ def test_promptchord_build_names_match():
     assert root.find(".//{*}VisualElements").get("DisplayName") == APP
 
 
-@pytest.mark.parametrize("size", [16, 32, 44, 150, 256])
+@pytest.mark.parametrize("onedir", [True, False])
+def test_windows_display_name(onedir):
+    cmd = build_pyinstaller_command(onedir=onedir)
+    assert cmd[cmd.index("--version-file") + 1] == str(VERSION_PATH)
+    for field in ("FileDescription", "ProductName"):
+        assert f"StringStruct('{field}', '{APP}')" in windows_version_resource()
+
+
+@pytest.mark.parametrize("size", [16, 24, 32, 44, 48, 50, 64, 128, 150, 256])
 def test_transformation_mark(size):
     image = create_main_logo_image(size)
     assert image.size == (size, size)
     assert image.getpixel((0, 0))[3] < 5  # Allow subpixel antialiasing at 16 px.
     # The three strokes remain distinct at tray and package icon sizes.
-    # Measure the strongest channel, since the lower strokes contain very little red.
-    column = [max(image.getpixel((size // 3, y))[:3]) > 130
+    # Transparent pixels can retain RGB values. Measure visible coverage instead.
+    alpha = image.getchannel("A")
+    left, top, right, bottom = alpha.point(lambda value: 255 if value > 48 else 0).getbbox()
+    assert right - left >= size * 0.90
+    if size >= 128:
+        # Preserve the approved taller crop without relying on tiny-icon rounding.
+        assert 0.49 <= (bottom - top) / size <= 0.54
+    assert alpha.crop((0, 0, size, size // 5)).getextrema()[1] < 10
+    assert alpha.crop((0, size * 4 // 5, size, size)).getextrema()[1] < 10
+    column = [alpha.getpixel((size // 3, y)) > 127
               for y in range(size // 4, size * 3 // 4)]
     assert sum(on and not prev for prev, on in zip([False] + column, column)) == 3
-    assert max(image.getpixel((int(size * .72), size // 2))[:3]) > 150
+    sparkle = image.getpixel((int(size * .72), size // 2))
+    assert sparkle[3] > 200 and max(sparkle[:3]) > 150
     for y, channel in ((.36, 0), (.50, 1), (.64, 2)):
         rgb = image.getpixel((int(size * .31), int(size * y)))[:3]
         assert rgb[channel] == max(rgb) and max(rgb) - min(rgb) > 65
@@ -47,3 +64,18 @@ def test_existing_owned_shortcut_is_reused(tmp_path, monkeypatch):
     assert launcher.default_desktop_shortcut_path() == new
     monkeypatch.setattr(launcher, "read_launcher_shortcut_app_id", lambda _: launcher.APP_USER_MODEL_ID)
     assert launcher.default_desktop_shortcut_path() == legacy
+
+
+def test_owned_shortcut_migrates_on_update(tmp_path, monkeypatch):
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    current = launcher.default_desktop_shortcut_path()
+    legacy = current.with_name(launcher.LEGACY_SHORTCUT_NAME)
+    icon = tmp_path / "unused.ico"
+    launcher.install_launcher_shortcut(None, shortcut_path=legacy, icon_path=icon)
+    assert launcher.default_desktop_shortcut_path() == legacy
+    updated = launcher.install_launcher_shortcut(
+        "ctrl+alt+o", shortcut_path=legacy, icon_path=icon
+    )
+    assert updated == current and current.exists() and not legacy.exists()
+    assert launcher.read_launcher_shortcut_hotkey(current) == launcher.parse_windows_shortcut_hotkey("ctrl+alt+o")
+    assert launcher.read_launcher_shortcut_app_id(current) == launcher.APP_USER_MODEL_ID

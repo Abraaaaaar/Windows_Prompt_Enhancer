@@ -31,7 +31,15 @@ def _prism_source() -> Image.Image:
 
 def create_main_logo_image(size: int = 64) -> Image.Image:
     """Return a fresh icon so tray state badges cannot alter the master."""
-    return _prism_source().resize((size, size), Image.Resampling.LANCZOS)
+    source = _prism_source()
+    # Keep the sparkle inside the frame and give the thin strokes a
+    # little more vertical coverage at taskbar sizes.
+    inset_x = source.width / 15
+    inset_y = source.height / 10
+    return source.resize(
+        (size, size), Image.Resampling.LANCZOS,
+        box=(inset_x, inset_y, source.width - inset_x, source.height - inset_y),
+    )
 
 
 def create_tray_icon_image(state: str = "active", size: int = 64) -> Image.Image:

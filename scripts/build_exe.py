@@ -13,11 +13,31 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+from prompt_enhancer import __version__
 from prompt_enhancer.tray import save_app_ico
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENTRY_POINT = PROJECT_ROOT / "scripts" / "entry_point.py"
 ICON_PATH = PROJECT_ROOT / "build" / "app.ico"
+VERSION_PATH = PROJECT_ROOT / "build" / "PromptChord.version.txt"
+
+
+def windows_version_resource() -> str:
+    """Give both Windows bundles an explicit Task Manager display name."""
+    version = (*map(int, __version__.split(".")), 0)
+    return f"""VSVersionInfo(
+    ffi=FixedFileInfo(filevers={version}, prodvers={version}, fileType=1, OS=0x40004),
+    kids=[
+        StringFileInfo([StringTable('040904B0', [
+            StringStruct('FileDescription', 'PromptChord'),
+            StringStruct('ProductName', 'PromptChord'),
+            StringStruct('InternalName', 'PromptChord'),
+            StringStruct('OriginalFilename', 'PromptChord.exe'),
+            StringStruct('FileVersion', '{__version__}'),
+            StringStruct('ProductVersion', '{__version__}')
+        ])]),
+        VarFileInfo([VarStruct('Translation', [1033, 1200])])
+    ])"""
 
 HIDDEN_IMPORTS = [
     "pynput.keyboard._win32",
@@ -48,6 +68,8 @@ def build_pyinstaller_command(
         "--console" if console else "--noconsole",
         "--icon",
         str(icon_path),
+        "--version-file",
+        str(VERSION_PATH),
         "--paths",
         str(PROJECT_ROOT / "src"),
         "--specpath",
@@ -84,6 +106,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     ico = save_app_ico(ICON_PATH)
+    VERSION_PATH.write_text(windows_version_resource(), encoding="utf-8")
     print(f"Generated multi-resolution icon: {ico}")
 
     cmd = build_pyinstaller_command(onedir=args.onedir, console=args.console, icon_path=ico)

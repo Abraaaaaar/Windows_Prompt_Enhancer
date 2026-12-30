@@ -14,6 +14,7 @@ module pairs two zero-overhead native Windows mechanisms:
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import sys
 import threading
@@ -35,6 +36,7 @@ HOTKEYF_ALT = 0x04
 
 APP_USER_MODEL_ID = "WindowsPromptEnhancer.DesktopApp"
 DEFAULT_SHORTCUT_NAME = "PromptChord.lnk"
+LEGACY_SHORTCUT_NAME = "Windows Prompt Enhancer.lnk"
 DEFAULT_MUTEX_NAME = "Local\\WindowsPromptEnhancer_SingleInstance_Mutex"
 DEFAULT_ACTIVATE_EVENT_NAME = "Local\\WindowsPromptEnhancer_Activate_Event"
 
@@ -99,7 +101,7 @@ def parse_windows_shortcut_hotkey(combo: str) -> int:
 def _shortcut_in(directory: Path) -> Path:
     """Reuse our existing link so upgrades don't register a conflicting hotkey."""
     current = directory / DEFAULT_SHORTCUT_NAME
-    legacy = directory / "Windows Prompt Enhancer.lnk"
+    legacy = directory / LEGACY_SHORTCUT_NAME
     if not package_family() and not current.exists() and legacy.is_file():
         try:
             if read_launcher_shortcut_app_id(legacy) == APP_USER_MODEL_ID:
@@ -188,6 +190,11 @@ def install_launcher_shortcut(
     hotkey_word = parse_windows_shortcut_hotkey(hotkey_combo) if hotkey_combo else 0
     lnk_path = shortcut_path or default_shortcut_path()
     lnk_path.parent.mkdir(parents=True, exist_ok=True)
+    # Only migrate a verified legacy link, never a custom or unrelated shortcut.
+    migrate = (
+        lnk_path.name == LEGACY_SHORTCUT_NAME
+        and _shortcut_in(lnk_path.parent) == lnk_path
+    )
 
     target_exe, args = resolve_launch_target(
         executable=pythonw_path,
@@ -243,6 +250,13 @@ def install_launcher_shortcut(
         persist.Save(str(lnk_path), 0)
     finally:
         pythoncom.CoUninitialize()
+
+    if migrate:
+        # Windows rename fails rather than overwriting a newly created link.
+        try:
+            lnk_path = lnk_path.rename(lnk_path.with_name(DEFAULT_SHORTCUT_NAME))
+        except OSError:
+            logging.getLogger(__name__).warning("Could not rename legacy shortcut", exc_info=True)
 
     try:
         shell.SHChangeNotify(shellcon.SHCNE_ASSOCCHANGED, shellcon.SHCNF_IDLIST, None, None)
