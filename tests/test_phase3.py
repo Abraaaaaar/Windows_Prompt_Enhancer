@@ -35,7 +35,9 @@ class SelectAllTrackingInspector(FakeWindowInspector):
         self.whole_field_text = whole_field_text
         self.select_all_count = 0
 
-    def send_select_all(self) -> int:
+    def send_select_all(self, *, guard=None) -> int:
+        if guard and not guard():
+            return 0
         self.select_all_count += 1
         if self.whole_field_text:
             self.copy_responses.insert(0, self.whole_field_text)
@@ -180,7 +182,12 @@ def test_tray_controller_state_transitions_and_dynamic_labels(monkeypatch) -> No
     assert "Install Start Menu Hotkey" in tray._launcher_label()
     assert "Active" in tray._status_text()
 
+    from unittest.mock import Mock
+    tray._icon = Mock()
+    tray.update_state("CAPTURING")
     tray.update_state("REFINING")
+    tray.update_state("VERIFYING_TARGET")
+    tray._icon.update_menu.assert_called_once()
     assert "Refining" in tray._status_text()
 
     state_flags["paused"] = True
@@ -710,6 +717,12 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(
         )
         dash._build_window()
         dash._sync_from_config()
+        assert set(dash._pages) == {"model"}
+        dash._select_tab("modes")
+        editor = dash._mode_prompt_box
+        dash._select_tab("model")
+        dash._select_tab("modes")
+        assert dash._mode_prompt_box is editor
         assert "Detailed Mode" in dash._mode_selector.cget("values")
         dash._mode_selector.cget("command")("Detailed Mode")
         assert dash._selected_mode_id == "coding"
@@ -729,6 +742,7 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(
         for field, labels in dash._shortcuts.keycaps.items():
             assert all(cap.cget("font").actual("family") == "Consolas" for cap in labels)
             assert "+".join(cap.cget("text").lower() for cap in labels) == getattr(cfg.hotkeys, field)
+        dash._select_tab("hotkeys")
         first = dash._shortcuts.keycaps["general_mode"]
         dash._hk_vars["general_mode"].set("")
         dash._save_hotkeys_settings()
@@ -793,3 +807,29 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(
         dash.destroy()
     finally:
         presenter._destroy_toast()
+
+
+def test_presenter_worker_notifications_preserve_order_and_shutdown():
+    import threading
+    import customtkinter as ctk
+    from prompt_enhancer.ui import TkStatusPresenter
+
+    interval = ctk.AppearanceModeTracker.update_loop_interval
+    presenter = TkStatusPresenter()
+    seen = []
+    main_thread = threading.get_ident()
+
+    def submit():
+        for i in range(50):
+            presenter.schedule_callback(lambda i=i: seen.append((i, threading.get_ident())))
+        presenter.request_shutdown()
+
+    presenter.schedule_callback(lambda: seen.append((-1, threading.get_ident())))
+    worker = threading.Thread(target=submit)
+    presenter.root.after(50, worker.start)
+    presenter.root.after(5000, presenter.root.quit)
+    presenter.run_mainloop()
+    worker.join(timeout=1)
+    assert not worker.is_alive()
+    assert seen == [(i, main_thread) for i in range(-1, 50)]
+    assert ctk.AppearanceModeTracker.update_loop_interval == interval

@@ -24,7 +24,7 @@ from prompt_enhancer.launcher import (
     set_process_app_user_model_id,
     uninstall_launcher_shortcut,
 )
-from prompt_enhancer.llm_client import PromptEnhancementEngine
+from prompt_enhancer.llm_client import PromptEnhancementEngine, PromptEnhancerError, load_sdk
 from prompt_enhancer.package_context import package_family
 from prompt_enhancer.pipeline import PipelineState, RefinementPipeline
 from prompt_enhancer.stats import SessionStats
@@ -65,6 +65,13 @@ class PromptEnhancerApp:
     def _on_pipeline_state_change(self, state: PipelineState) -> None:
         if self.tray is not None:
             self.tray.update_state(state.value)
+
+    def _warm_sdk(self) -> None:
+        # Import only. Credentials and network access stay on the request path.
+        try:
+            load_sdk()
+        except PromptEnhancerError:
+            self.logger.warning("Gemini SDK warmup failed. Will retry on first use.")
 
     def _init_ui_and_pipeline(self) -> None:
         set_process_app_user_model_id()
@@ -239,25 +246,28 @@ class PromptEnhancerApp:
     def _register_hotkeys(self) -> None:
         assert self.pipeline is not None
         hk = self.config.hotkeys
+
+        def dispatch_edit(mode=None):
+            # Bind to the foreground before the worker can be delayed.
+            key = self.window_inspector.foreground_key()
+            pipeline = self.pipeline
+            if pipeline is not None:
+                if mode is None:
+                    self._dispatch_async(lambda: pipeline.trigger_undo(expected_target=key))
+                else:
+                    self._dispatch_async(lambda: pipeline.refine_selection(mode, expected_target=key))
+
         bindings = {
-            hk.general_mode: lambda: self._dispatch_async(
-                lambda: self.pipeline.refine_selection("general")
-            ),
-            hk.coding_mode: lambda: self._dispatch_async(
-                lambda: self.pipeline.refine_selection("coding")
-            ),
-            hk.undo: lambda: self._dispatch_async(self.pipeline.trigger_undo),
+            hk.general_mode: lambda: dispatch_edit("general"),
+            hk.coding_mode: lambda: dispatch_edit("coding"),
+            hk.undo: dispatch_edit,
             hk.pause_toggle: lambda: self._dispatch_async(self.pipeline.toggle_pause),
             hk.activate_app: lambda: self._dispatch_async(self.pipeline.activate),
             hk.exit_app: self.shutdown,
         }
         for mode_id, mode_def in self.config.modes.items():
             if mode_id not in ("general", "coding") and mode_def.hotkey:
-                bindings[mode_def.hotkey] = (
-                    lambda m=mode_id: self._dispatch_async(
-                        lambda: self.pipeline.refine_selection(m)  # type: ignore[union-attr]
-                    )
-                )
+                bindings[mode_def.hotkey] = lambda m=mode_id: dispatch_edit(m)
         self.hotkey_backend.register(bindings)
 
     def shutdown(self) -> None:
@@ -320,6 +330,7 @@ class PromptEnhancerApp:
                 self.logger.error("Initialization gate failed; exiting.")
                 return 1
 
+            self._warm_sdk()
             self._sync_launcher_shortcut()
             self._register_hotkeys()
             self.hotkey_backend.start()

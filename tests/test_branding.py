@@ -79,3 +79,53 @@ def test_owned_shortcut_migrates_on_update(tmp_path, monkeypatch):
     assert updated == current and current.exists() and not legacy.exists()
     assert launcher.read_launcher_shortcut_hotkey(current) == launcher.parse_windows_shortcut_hotkey("ctrl+alt+o")
     assert launcher.read_launcher_shortcut_app_id(current) == launcher.APP_USER_MODEL_ID
+
+
+def test_dashboard_reopens_reuse_native_icons(monkeypatch):
+    from unittest.mock import Mock
+    from prompt_enhancer import dashboard
+
+    apply_icon = Mock()
+    monkeypatch.setattr(dashboard, "apply_window_icon", apply_icon)
+    controller = Mock()
+    window = controller._win
+    window.winfo_exists.return_value = True
+    controller._help = {}
+    controller._refresh_job = None
+
+    for _ in range(100):
+        dashboard.DashboardWindow.hide(controller)
+        dashboard.DashboardWindow.show(controller)
+
+    assert window.deiconify.call_count == window.withdraw.call_count == 100
+    controller._build_window.assert_not_called()
+    apply_icon.assert_not_called()
+
+
+def test_prism_cache_retains_only_small_independent_renders():
+    from prompt_enhancer.tray import _render_prism
+
+    _render_prism.cache_clear()
+    for size in (32, 64, 256):
+        logo = create_main_logo_image(size)
+        original = logo.tobytes()
+        logo.paste("red", (0, 0, size, size))
+        assert create_main_logo_image(size).tobytes() == original
+        assert _render_prism(size).size == (size, size)
+    assert _render_prism.cache_info().currsize == 2
+
+
+def test_repeated_dashboard_activation_has_one_refresh_timer():
+    from unittest.mock import Mock
+    from prompt_enhancer.dashboard import DashboardWindow
+
+    controller = Mock()
+    controller._refresh_job = None
+    controller._help = {}
+    controller._root.after.return_value = "timer"
+    for _ in range(3):
+        DashboardWindow.show(controller)
+    controller._root.after.assert_called_once_with(1000, controller._schedule_refresh)
+    DashboardWindow.hide(controller)
+    controller._root.after_cancel.assert_called_once_with("timer")
+    assert controller._refresh_job is None

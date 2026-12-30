@@ -90,15 +90,23 @@ class FakeClipboard:
             format_names={win32con.CF_UNICODETEXT: "CF_UNICODETEXT"} if payload else {},
         )
 
-    def read_unicode_text(self) -> Optional[str]:
+    def _check_sequence(self, expected_sequence):
+        if expected_sequence is not None and expected_sequence != self.seq:
+            from prompt_enhancer.clipboard import ClipboardChangedError
+            raise ClipboardChangedError("Clipboard changed")
+
+    def read_unicode_text(self, *, expected_sequence=None, owner_pid=None) -> Optional[str]:
+        self._check_sequence(expected_sequence)
         return self.current_text
 
-    def clear_for_capture(self, exclude_from_history: bool = True) -> int:
+    def clear_for_capture(self, exclude_from_history: bool = True, *, expected_sequence=None) -> int:
+        self._check_sequence(expected_sequence)
         self.seq += 1
         self.current_text = None
         return self.seq
 
-    def write_text(self, text: str, exclude_from_history: bool = True) -> int:
+    def write_text(self, text: str, exclude_from_history: bool = True, *, expected_sequence=None) -> int:
+        self._check_sequence(expected_sequence)
         self.seq += 1
         self.current_text = text
         self.writes.append(text)
@@ -174,7 +182,9 @@ class FakeWindowInspector:
     def get_last_input_tick(self) -> int:
         return self.last_input_tick
 
-    def send_copy(self) -> int:
+    def send_copy(self, *, guard=None) -> int:
+        if guard and not guard():
+            return 0
         self.copy_count += 1
         if self.block_copy:
             return 0
@@ -184,7 +194,9 @@ class FakeWindowInspector:
                 self.clipboard.simulate_external_copy(val)
         return 4
 
-    def send_paste(self) -> int:
+    def send_paste(self, *, guard=None) -> int:
+        if guard and not guard():
+            return 0
         self.paste_count += 1
         if self.block_paste:
             return 0
@@ -822,3 +834,159 @@ def test_app_registers_all_hotkeys_including_activate_and_exit(tmp_path: Path) -
         cfg.hotkeys.activate_app,
         cfg.hotkeys.exit_app,
     }
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_hotkey_target_changed_before_worker(undo):
+    pipeline, _, cb, wi, llm, _, _ = _make_pipeline()
+    key = (wi.current_target.hwnd, wi.current_target.pid)
+    wi.current_target = _make_target(pid=999)
+    result = (pipeline.trigger_undo(expected_target=key) if undo
+              else pipeline.refine_selection("general", expected_target=key))
+    assert result.status == "no_window"
+    assert not llm.calls and not wi.copy_count and cb.seq == 100
+
+
+@pytest.mark.parametrize("stage", ["copy", "provider", "clipboard"])
+def test_abort_before_disclosing_selection(monkeypatch, stage):
+    pipeline, _, cb, wi, llm, _, _ = _make_pipeline()
+    wi.copy_responses = ["draft"]
+    original = cb.wait_for_sequence_change
+
+    def change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if stage == "copy":
+            wi.current_target = _make_target(hwnd=999)
+        elif stage == "clipboard":
+            cb.simulate_external_copy("new")
+        return result
+
+    monkeypatch.setattr(cb, "wait_for_sequence_change", change)
+    if stage == "provider":
+        monkeypatch.setattr(llm, "validate_input", lambda _: setattr(wi, "current_target", None))
+    assert pipeline.refine_selection("general").status == "capture_failed"
+    assert not llm.calls and not wi.paste_history
+    assert cb.current_text == ("new" if stage == "clipboard" else "User existing clipboard")
+
+
+@pytest.mark.parametrize("undo", [False, True])
+@pytest.mark.parametrize("race", ["before_write", "after_write", "focus"])
+def test_paste_races_preserve_clipboard_and_undo(monkeypatch, undo, race):
+    pipeline, _, cb, wi, _, manager, _ = _make_pipeline()
+    wi.copy_responses = ["draft"]
+    if undo:
+        assert pipeline.refine_selection("general").status == "replaced"
+        wi.copy_responses = [wi.paste_history.pop()]
+    record = manager.record
+    write = cb.write_text
+
+    def interrupted(*args, **kwargs):
+        if race == "before_write":
+            cb.simulate_external_copy("new")
+        seq = write(*args, **kwargs)
+        if race == "after_write":
+            cb.simulate_external_copy("new")
+        elif race == "focus":
+            wi.current_target = None
+        return seq
+
+    monkeypatch.setattr(cb, "write_text", interrupted)
+    result = pipeline.trigger_undo() if undo else pipeline.refine_selection("general")
+    assert result.fallback_shown == (not undo)
+    assert not wi.paste_history and manager.record is record
+    assert cb.current_text == ("User existing clipboard" if race == "focus" else "new")
+
+
+def test_guard_releases_ctrl_without_sending_letter(monkeypatch):
+    from prompt_enhancer.window_inspector import WindowInspector, VK_CONTROL
+    wi = WindowInspector()
+    events = []
+    monkeypatch.setattr(wi, "_wait_for_modifiers_release", lambda **kw: None)
+    monkeypatch.setattr("win32api.GetAsyncKeyState", lambda _: 0)
+    monkeypatch.setattr(wi, "_send_single_key",
+                        lambda vk, key_up=False: events.append((vk, key_up)) or 1)
+    assert wi.send_paste(guard=lambda: not events) == 0
+    assert events == [(VK_CONTROL, False), (VK_CONTROL, True)]
+
+
+@pytest.mark.parametrize("operation", ["clear", "write", "read", "owner", "close"])
+def test_win32_transaction_rejects_foreign_data(monkeypatch, operation):
+    from contextlib import contextmanager
+    from prompt_enhancer import clipboard as clip
+    cb = TransactionalClipboard()
+    seq = 1
+    emptied = []
+
+    @contextmanager
+    def open_clipboard():
+        nonlocal seq
+        if operation not in ("owner", "close"):
+            seq = 2
+        yield
+        seq = 3
+
+    monkeypatch.setattr(cb, "_open_clipboard", open_clipboard)
+    monkeypatch.setattr(cb, "get_sequence_number", lambda: seq)
+    monkeypatch.setattr(clip.win32clipboard, "EmptyClipboard", lambda: emptied.append(True))
+    monkeypatch.setattr(clip.win32clipboard, "SetClipboardData", lambda *args: None)
+    monkeypatch.setattr(clip.win32clipboard, "GetClipboardOwner", lambda: 10)
+    monkeypatch.setattr(clip.win32process, "GetWindowThreadProcessId", lambda _: (1, 999))
+    monkeypatch.setattr(clip.win32clipboard, "IsClipboardFormatAvailable", lambda _: True)
+    monkeypatch.setattr(clip.win32clipboard, "GetClipboardData", lambda _: b"foreign")
+    with pytest.raises(clip.ClipboardChangedError):
+        if operation == "clear":
+            cb.clear_for_capture(expected_sequence=1)
+        elif operation in ("write", "close"):
+            cb.write_text("test", expected_sequence=1)
+        else:
+            cb.read_unicode_text(expected_sequence=1, owner_pid=202)
+    assert emptied == ([True] if operation == "close" else [])
+
+
+@pytest.mark.parametrize("unknown_tick", [False, True])
+def test_input_during_validation_or_unknown_tick_requires_recheck(monkeypatch, unknown_tick):
+    pipeline, _, cb, wi, _, undo, _ = _make_pipeline()
+    wi.copy_responses = ["initial selection", "new selection"]
+    if unknown_tick:
+        wi.last_input_tick = 0
+    else:
+        def edit(draft):
+            wi.last_input_tick += 1
+            return draft
+        monkeypatch.setattr(pipeline.llm_engine, "validate_input", edit)
+    outcome = pipeline.refine_selection("general")
+    assert outcome.fallback_shown and wi.copy_count == 2
+    assert not wi.paste_history and undo.record is None
+    assert cb.current_text == "User existing clipboard"
+
+
+def test_refinement_waits_for_paste_consumption_only(monkeypatch):
+    pipeline, _, cb, wi, _, _, _ = _make_pipeline()
+    wi.copy_responses = ["draft"]
+    pipeline.paste_settle_seconds = 0.12
+    waits = []
+    monkeypatch.setattr(time, "sleep", lambda delay: waits.append((delay, wi.paste_count)))
+    assert pipeline.refine_selection("general").status == "replaced"
+    assert waits == [(0.12, 1)]
+    assert cb.current_text == "User existing clipboard"
+
+
+@pytest.mark.parametrize("delivery", [0.0, 0.003, None])
+def test_copy_polling_fast_path_and_deadline(monkeypatch, delivery):
+    from types import SimpleNamespace
+    from prompt_enhancer import clipboard
+
+    waits = []
+    clock = SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append)
+    monkeypatch.setattr(clipboard, "time", clock)
+    cb = SimpleNamespace(get_sequence_number=lambda: (
+        2 if delivery is not None and clock.monotonic() >= delivery else 1
+    ))
+    result = TransactionalClipboard.wait_for_sequence_change(cb, 1, timeout_s=0.023)
+    if delivery is None:
+        assert result == (False, 1)
+        assert sum(waits) == pytest.approx(0.023)
+        assert max(waits) == pytest.approx(0.010)
+    else:
+        assert result == (True, 2)
+        assert sum(waits) == pytest.approx(0 if delivery == 0 else 0.004)

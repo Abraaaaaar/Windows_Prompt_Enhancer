@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Optional
 
-from prompt_enhancer.clipboard import ClipboardLockError, ClipboardSnapshot, TransactionalClipboard
+from prompt_enhancer.clipboard import (
+    ClipboardChangedError, ClipboardLockError, ClipboardSnapshot, TransactionalClipboard,
+)
 from prompt_enhancer.config import AppConfig
 from prompt_enhancer.llm_client import (
     AuthenticationError,
@@ -163,8 +165,13 @@ class RefinementPipeline:
             self._notify_state(changed_state)
         return current
 
+    def _can_dispatch(self, target: TargetContext, sequence: int) -> bool:
+        return bool(sequence and self.clipboard.get_sequence_number() == sequence
+                    and self.window_inspector.is_same_foreground(target))
+
     def _capture_selection(
         self,
+        target: TargetContext,
         allow_auto_select: bool = False,
     ) -> tuple[Optional[str], Optional[ClipboardSnapshot], int, str]:
         """Snapshot clipboard, clear, trigger Ctrl+C, and read selected text.
@@ -176,26 +183,30 @@ class RefinementPipeline:
         """
         try:
             snap = self.clipboard.snapshot()
-            pre_copy_seq = self.clipboard.clear_for_capture(exclude_from_history=True)
+            if not self._can_dispatch(target, snap.sequence_number):
+                return None, None, 0, "Window or clipboard changed before capture."
+            pre_copy_seq = self.clipboard.clear_for_capture(expected_sequence=snap.sequence_number)
             snap.utility_write_sequence_number = pre_copy_seq
+        except ClipboardChangedError as exc:
+            return None, None, 0, str(exc)
         except ClipboardLockError:
             return None, None, 0, "Clipboard is busy; try again."
 
-        sent = self.window_inspector.send_copy()
+        sent = self.window_inspector.send_copy(guard=lambda: self._can_dispatch(target, pre_copy_seq))
         if sent == 0:
             self.clipboard.restore_if_unchanged(snap, expected_sequence=pre_copy_seq)
-            return None, snap, pre_copy_seq, "Simulated Ctrl+C was blocked by Windows."
+            return None, snap, pre_copy_seq, "Copy stopped. Check the active window and clipboard."
 
         changed, post_copy_seq = self.clipboard.wait_for_sequence_change(
             pre_copy_seq, timeout_s=self.config.copy_timeout_seconds
         )
         if not changed and allow_auto_select:
             # Explicit opt-in per-app fallback: select all field contents and copy once.
-            sel_sent = self.window_inspector.send_select_all()
+            sel_sent = self.window_inspector.send_select_all(guard=lambda: self._can_dispatch(target, pre_copy_seq))
             if sel_sent > 0:
                 if self.paste_settle_seconds > 0:
                     time.sleep(0.03)
-                copy_sent = self.window_inspector.send_copy()
+                copy_sent = self.window_inspector.send_copy(guard=lambda: self._can_dispatch(target, pre_copy_seq))
                 if copy_sent > 0:
                     changed, post_copy_seq = self.clipboard.wait_for_sequence_change(
                         pre_copy_seq, timeout_s=self.config.copy_timeout_seconds
@@ -205,12 +216,18 @@ class RefinementPipeline:
             self.clipboard.restore_if_unchanged(snap, expected_sequence=pre_copy_seq)
             return None, snap, pre_copy_seq, "No text selected. Highlight draft text first."
 
-        snap.utility_write_sequence_number = post_copy_seq
         try:
-            captured_text = self.clipboard.read_unicode_text()
-        except ClipboardLockError:
+            captured_text = self.clipboard.read_unicode_text(
+                expected_sequence=post_copy_seq, owner_pid=target.pid
+            )
+        except ClipboardLockError as exc:
+            # An unverified sequence may be someone else's copy. Never restore over it.
+            return None, None, 0, str(exc)
+
+        snap.utility_write_sequence_number = post_copy_seq
+        if not self._can_dispatch(target, post_copy_seq):
             self.clipboard.restore_if_unchanged(snap, expected_sequence=post_copy_seq)
-            return None, snap, post_copy_seq, "Clipboard locked while reading selection."
+            return None, None, 0, "Window or clipboard changed during capture."
 
         if not captured_text or not captured_text.strip():
             self.clipboard.restore_if_unchanged(snap, expected_sequence=post_copy_seq)
@@ -243,7 +260,7 @@ class RefinementPipeline:
 
         # 3. Check if any user input occurred during the API call (without logging keystrokes)
         current_tick = self.window_inspector.get_last_input_tick()
-        if current_tick == post_capture_input_tick:
+        if current_tick and current_tick == post_capture_input_tick:
             return True, post_capture_seq, ""
 
         # User moved/clicked/typed during API latency — perform non-destructive selection check.
@@ -252,11 +269,15 @@ class RefinementPipeline:
         changed = False
         for attempt in range(2):
             try:
-                verify_base_seq = self.clipboard.clear_for_capture(exclude_from_history=True)
+                if not self._can_dispatch(target, verify_base_seq):
+                    return False, verify_base_seq, "Window or clipboard changed during verification."
+                verify_base_seq = self.clipboard.clear_for_capture(expected_sequence=verify_base_seq)
+            except ClipboardChangedError as exc:
+                return False, verify_base_seq, str(exc)
             except ClipboardLockError:
-                return False, post_capture_seq, "Clipboard locked during pre-paste verification."
+                return False, verify_base_seq, "Clipboard locked during pre-paste verification."
 
-            sent = self.window_inspector.send_copy()
+            sent = self.window_inspector.send_copy(guard=lambda: self._can_dispatch(target, verify_base_seq))
             if sent == 0:
                 return False, verify_base_seq, "Pre-paste verification copy was blocked."
 
@@ -274,9 +295,11 @@ class RefinementPipeline:
             )
 
         try:
-            rechecked = self.clipboard.read_unicode_text() or ""
-        except ClipboardLockError:
-            return False, verify_seq, "Clipboard locked while verifying draft integrity."
+            rechecked = self.clipboard.read_unicode_text(
+                expected_sequence=verify_seq, owner_pid=target.pid
+            ) or ""
+        except ClipboardLockError as exc:
+            return False, verify_base_seq, str(exc)
 
         if rechecked.replace("\r\n", "\n") != target.original_draft.replace("\r\n", "\n"):
             return False, verify_seq, (
@@ -285,7 +308,7 @@ class RefinementPipeline:
 
         return True, verify_seq, ""
 
-    def refine_selection(self, mode_id: str) -> OperationOutcome:
+    def refine_selection(self, mode_id: str, *, expected_target: Optional[tuple[int, int]] = None) -> OperationOutcome:
         """Execute one complete, safe, focus-verified refinement lifecycle."""
         current_state = self.state
         if current_state == PipelineState.UNINITIALIZED or not self.config.privacy_notice_accepted:
@@ -306,7 +329,9 @@ class RefinementPipeline:
             self._set_state(PipelineState.CAPTURING)
 
             target = self.window_inspector.capture_foreground()
-            if target is None:
+            if target is None or not target.pid or (
+                expected_target is not None and (target.hwnd, target.pid) != expected_target
+            ):
                 self.presenter.show_toast("No active target window detected.", level="error")
                 return OperationOutcome(status="no_window", detail="No foreground window.")
 
@@ -320,12 +345,15 @@ class RefinementPipeline:
                 return OperationOutcome(status="privilege_mismatch", detail=msg)
 
             draft, snapshot, util_seq, capture_err = self._capture_selection(
-                allow_auto_select=self.is_auto_select_allowed(target.app_identity)
+                target, allow_auto_select=self.is_auto_select_allowed(target.app_identity)
             )
             if draft is None or snapshot is None:
                 self.presenter.show_toast(capture_err, level="warning", duration_ms=2600)
                 return OperationOutcome(status="capture_failed", detail=capture_err)
 
+            # The copy has already completed. Sample before validation so late
+            # input (including delayed Ctrl+C events) forces a selection recheck.
+            post_capture_input_tick = self.window_inspector.get_last_input_tick()
             target.original_draft = draft
 
             # Pre-validate input bounds BEFORE switching to REFINING / API call
@@ -340,10 +368,6 @@ class RefinementPipeline:
                     restore_outcome=res.outcome.value,
                 )
 
-            # Let our own simulated Ctrl+C input tick settle before capturing baseline user tick.
-            if self.paste_settle_seconds > 0:
-                time.sleep(0.05)
-            post_capture_input_tick = self.window_inspector.get_last_input_tick()
             mode_label = self.config.modes[mode_id].label
             self._set_state(PipelineState.REFINING)
             self.presenter.show_toast(f"Refining ({mode_label})...", level="info", duration_ms=0)
@@ -353,6 +377,12 @@ class RefinementPipeline:
                 target.app_identity,
                 len(draft),
             )
+
+            if not self._can_dispatch(target, util_seq):
+                res = self.clipboard.restore_if_unchanged(snapshot, expected_sequence=util_seq)
+                msg = "Window or clipboard changed. No text was sent."
+                self.presenter.show_toast(msg, level="warning")
+                return OperationOutcome("capture_failed", msg, restore_outcome=res.outcome.value)
 
             try:
                 result = self.llm_engine.enhance(draft, mode_id)
@@ -380,6 +410,9 @@ class RefinementPipeline:
                 post_capture_seq=util_seq,
                 post_capture_input_tick=post_capture_input_tick,
             )
+            if verified and not self._can_dispatch(target, latest_util_seq):
+                verified = False
+                abort_reason = "Window or clipboard changed before paste."
             if not verified:
                 self.session_stats.record_success(
                     latency_ms=result.latency_ms,
@@ -404,11 +437,12 @@ class RefinementPipeline:
             # Safe to paste in place
             try:
                 paste_seq = self.clipboard.write_text(
-                    result.refined_text, exclude_from_history=True
+                    result.refined_text, expected_sequence=latest_util_seq
                 )
             except ClipboardLockError as exc:
+                self.clipboard.restore_if_unchanged(snapshot, expected_sequence=latest_util_seq)
                 self.presenter.show_fallback_dialog(
-                    "Clipboard locked before paste; copy manually below.",
+                    "Clipboard changed or busy. Copy manually below.",
                     result.refined_text,
                 )
                 return OperationOutcome(
@@ -417,16 +451,18 @@ class RefinementPipeline:
                     fallback_shown=True,
                 )
 
-            sent = self.window_inspector.send_paste()
+            sent = self.window_inspector.send_paste(
+                guard=lambda: self._can_dispatch(target, paste_seq)
+            )
             if sent == 0:
                 res = self.clipboard.restore_if_unchanged(snapshot, expected_sequence=paste_seq)
                 self.presenter.show_fallback_dialog(
-                    "Windows blocked simulated Ctrl+V; copy manually below.",
+                    "Paste stopped. Check the active window and copy manually below.",
                     result.refined_text,
                 )
                 return OperationOutcome(
                     status="paste_blocked_fallback",
-                    detail="SendInput Ctrl+V returned 0.",
+                    detail="Paste blocked or window/clipboard changed.",
                     fallback_shown=True,
                     restore_outcome=res.outcome.value,
                 )
@@ -471,7 +507,7 @@ class RefinementPipeline:
                 self._set_state(PipelineState.IDLE)
             self._op_lock.release()
 
-    def trigger_undo(self) -> OperationOutcome:
+    def trigger_undo(self, *, expected_target: Optional[tuple[int, int]] = None) -> OperationOutcome:
         """Gated one-level in-memory undo: requires original window + exact refined text match."""
         current_state = self.state
         if current_state == PipelineState.UNINITIALIZED:
@@ -485,7 +521,9 @@ class RefinementPipeline:
 
         try:
             target = self.window_inspector.capture_foreground()
-            if target is None:
+            if target is None or not target.pid or (
+                expected_target is not None and (target.hwnd, target.pid) != expected_target
+            ):
                 self.presenter.show_toast("Undo skipped: no active window.", level="warning")
                 return OperationOutcome(status="no_window", detail="No foreground window.")
 
@@ -499,10 +537,12 @@ class RefinementPipeline:
                 self.presenter.show_toast(msg, level="error", duration_ms=3400)
                 return OperationOutcome(status="privilege_mismatch", detail=msg)
 
-            selected_text, snapshot, util_seq, capture_err = self._capture_selection()
-            if snapshot is None:
+            selected_text, snapshot, util_seq, capture_err = self._capture_selection(target)
+            if selected_text is None or snapshot is None:
                 self.presenter.show_toast(capture_err, level="warning", duration_ms=2800)
-                return OperationOutcome(status="undo_capture_failed", detail=capture_err)
+                # Empty selections were already restored by _capture_selection.
+                status = "undo_text_mismatch" if snapshot is not None else "undo_capture_failed"
+                return OperationOutcome(status=status, detail=capture_err)
 
             text_ok, text_reason = self.undo_manager.verify_text_match(selected_text)
             if not text_ok:
@@ -518,18 +558,23 @@ class RefinementPipeline:
             original_draft = self.undo_manager.record.original_draft
 
             try:
-                paste_seq = self.clipboard.write_text(original_draft, exclude_from_history=True)
+                if not self._can_dispatch(target, util_seq):
+                    raise ClipboardChangedError("Window or clipboard changed before undo.")
+                paste_seq = self.clipboard.write_text(original_draft, expected_sequence=util_seq)
             except ClipboardLockError as exc:
-                self.presenter.show_toast("Undo failed: clipboard locked.", level="error")
+                self.clipboard.restore_if_unchanged(snapshot, expected_sequence=util_seq)
+                self.presenter.show_toast("Undo stopped. Check the window and clipboard.", level="warning")
                 return OperationOutcome(status="undo_clipboard_lock", detail=str(exc))
 
-            sent = self.window_inspector.send_paste()
+            sent = self.window_inspector.send_paste(
+                guard=lambda: self._can_dispatch(target, paste_seq)
+            )
             if sent == 0:
                 res = self.clipboard.restore_if_unchanged(snapshot, expected_sequence=paste_seq)
-                self.presenter.show_toast("Undo blocked by Windows.", level="error")
+                self.presenter.show_toast("Undo blocked or window/clipboard changed.", level="error")
                 return OperationOutcome(
                     status="undo_paste_blocked",
-                    detail="SendInput Ctrl+V returned 0.",
+                    detail="Paste blocked or window/clipboard changed.",
                     restore_outcome=res.outcome.value,
                 )
 

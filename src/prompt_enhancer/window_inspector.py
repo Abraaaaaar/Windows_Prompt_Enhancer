@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import win32api
 import win32gui
@@ -264,11 +264,18 @@ class WindowInspector:
             privilege_mismatch=privilege_mismatch,
         )
 
+    @staticmethod
+    def foreground_key() -> tuple[int, int]:
+        hwnd = win32gui.GetForegroundWindow()
+        try:
+            if hwnd:
+                return int(hwnd), win32process.GetWindowThreadProcessId(hwnd)[1]
+        except win32gui.error:
+            pass
+        return 0, 0
+
     def is_same_foreground(self, expected: TargetContext) -> bool:
-        current = self.capture_foreground()
-        if current is None:
-            return False
-        return current.hwnd == expected.hwnd and current.pid == expected.pid
+        return bool(expected.pid and self.foreground_key() == (expected.hwnd, expected.pid))
 
     @staticmethod
     def get_last_input_tick() -> int:
@@ -303,9 +310,12 @@ class WindowInspector:
         evt = _make_key_input(vk, key_up=key_up)
         return int(_user32.SendInput(1, ctypes.byref(evt), ctypes.sizeof(_INPUT)))
 
-    def send_ctrl_shortcut(self, vk_letter: int, step_delay_s: float = 0.015) -> int:
+    def send_ctrl_shortcut(self, vk_letter: int, step_delay_s: float = 0.015,
+                           *, guard: Optional[Callable[[], bool]] = None) -> int:
         """Inject a stepped Ctrl+<letter> shortcut reliable in Chromium/Electron & Win32 apps."""
         self._wait_for_modifiers_release(timeout_s=0.45)
+        if guard and not guard():
+            return 0
         for mod_vk in (VK_LMENU, VK_RMENU, VK_MENU, VK_LSHIFT, VK_RSHIFT, VK_SHIFT):
             if (win32api.GetAsyncKeyState(mod_vk) & 0x8000) != 0:
                 self._send_single_key(mod_vk, key_up=True)
@@ -318,6 +328,11 @@ class WindowInspector:
             (VK_CONTROL, True),
         )
         for vk, is_up in sequence:
+            # Focus can change during modifier release or between Ctrl and the letter.
+            if not is_up and guard and not guard():
+                if total_sent:
+                    self._send_single_key(VK_CONTROL, key_up=True)
+                return 0
             sent = self._send_single_key(vk, key_up=is_up)
             if sent == 0:
                 # Best-effort release Ctrl if a mid-sequence SendInput was blocked
@@ -329,11 +344,11 @@ class WindowInspector:
                 time.sleep(step_delay_s)
         return total_sent
 
-    def send_select_all(self) -> int:
-        return self.send_ctrl_shortcut(VK_A)
+    def send_select_all(self, *, guard: Optional[Callable[[], bool]] = None) -> int:
+        return self.send_ctrl_shortcut(VK_A, guard=guard)
 
-    def send_copy(self) -> int:
-        return self.send_ctrl_shortcut(VK_C)
+    def send_copy(self, *, guard: Optional[Callable[[], bool]] = None) -> int:
+        return self.send_ctrl_shortcut(VK_C, guard=guard)
 
-    def send_paste(self) -> int:
-        return self.send_ctrl_shortcut(VK_V)
+    def send_paste(self, *, guard: Optional[Callable[[], bool]] = None) -> int:
+        return self.send_ctrl_shortcut(VK_V, guard=guard)

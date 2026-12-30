@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
@@ -22,6 +23,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 import pywintypes
 import win32clipboard
 import win32con
+import win32process
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -64,6 +66,10 @@ class ClipboardLockError(RuntimeError):
     """Raised when the Windows clipboard remains locked beyond timeout."""
 
 
+class ClipboardChangedError(ClipboardLockError):
+    """The clipboard no longer belongs to this transaction."""
+
+
 class RestoreOutcome(str, Enum):
     RESTORED = "restored"
     RESTORED_EMPTY = "restored_empty"
@@ -103,6 +109,7 @@ class TransactionalClipboard:
         self.lock_timeout_s = lock_timeout_s
         self.lock_poll_interval_s = lock_poll_interval_s
         self.max_format_bytes = max_format_bytes
+        self._transaction_format = win32clipboard.RegisterClipboardFormat("PromptChord.Transaction")
         self._exclusion_format_ids: Dict[str, int] = {
             name: win32clipboard.RegisterClipboardFormat(name)
             for name in _EXCLUSION_FORMAT_NAMES
@@ -232,8 +239,22 @@ class TransactionalClipboard:
 
             return snap
 
-    def read_unicode_text(self) -> Optional[str]:
+    def _require_sequence(self, expected: Optional[int]) -> None:
+        if expected is not None and (not expected or self.get_sequence_number() != expected):
+            raise ClipboardChangedError("Clipboard changed. Your newer copy was preserved.")
+
+    def read_unicode_text(self, *, expected_sequence: Optional[int] = None,
+                          owner_pid: Optional[int] = None) -> Optional[str]:
         with self._open_clipboard():
+            self._require_sequence(expected_sequence)
+            if owner_pid is not None:
+                try:
+                    owner = win32clipboard.GetClipboardOwner()
+                    pid = win32process.GetWindowThreadProcessId(owner)[1] if owner else None
+                except pywintypes.error:
+                    pid = None
+                if not pid or pid != owner_pid:
+                    raise ClipboardChangedError("Could not verify the source of the copied text.")
             if not win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
                 return None
             try:
@@ -242,20 +263,40 @@ class TransactionalClipboard:
             except pywintypes.error:
                 return None
 
-    def clear_for_capture(self, exclude_from_history: bool = True) -> int:
+    def _replace(self, text: Optional[str], exclude_from_history: bool,
+                 expected_sequence: Optional[int]) -> int:
+        marker = uuid.uuid4().hex.encode("ascii")
         with self._open_clipboard():
+            self._require_sequence(expected_sequence)
             win32clipboard.EmptyClipboard()
+            if text is not None:
+                win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
             if exclude_from_history:
                 self._apply_exclusion_flags()
-        return self.get_sequence_number()
+            win32clipboard.SetClipboardData(self._transaction_format, marker)
+            written = self.get_sequence_number()
 
-    def write_text(self, text: str, exclude_from_history: bool = True) -> int:
+        # Windows can synthesize formats on CloseClipboard, advancing the sequence.
+        # Never adopt a later sequence without verifying our per-write marker.
+        if self.get_sequence_number() == written:
+            return written
         with self._open_clipboard():
-            win32clipboard.EmptyClipboard()
-            win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
-            if exclude_from_history:
-                self._apply_exclusion_flags()
-        return self.get_sequence_number()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(self._transaction_format):
+                    data = win32clipboard.GetClipboardData(self._transaction_format)
+                    if data.rstrip(b"\0") == marker:
+                        return self.get_sequence_number()
+            except pywintypes.error:
+                pass
+            raise ClipboardChangedError("Clipboard changed after writing.")
+
+    def clear_for_capture(self, exclude_from_history: bool = True,
+                          *, expected_sequence: Optional[int] = None) -> int:
+        return self._replace(None, exclude_from_history, expected_sequence)
+
+    def write_text(self, text: str, exclude_from_history: bool = True,
+                   *, expected_sequence: Optional[int] = None) -> int:
+        return self._replace(text, exclude_from_history, expected_sequence)
 
     def restore_if_unchanged(
         self,
@@ -330,11 +371,16 @@ class TransactionalClipboard:
         timeout_s: float = 0.45,
         poll_interval_s: float = 0.01,
     ) -> Tuple[bool, int]:
+        # Check promptly for late copy delivery, then back off for slow apps.
         deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
+        fast_until = time.monotonic() + 0.010
+        while True:
             current = self.get_sequence_number()
             if current != baseline_sequence:
                 return True, current
-            time.sleep(poll_interval_s)
-        current = self.get_sequence_number()
-        return current != baseline_sequence, current
+            now = time.monotonic()
+            remaining = deadline - now
+            if remaining <= 0:
+                return False, current
+            delay = min(0.002, poll_interval_s) if now < fast_until else poll_interval_s
+            time.sleep(min(delay, remaining))

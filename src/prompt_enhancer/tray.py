@@ -11,7 +11,7 @@ Provides:
 from __future__ import annotations
 
 import logging
-from functools import cache
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -22,24 +22,22 @@ from prompt_enhancer.package_context import package_family
 
 logger = logging.getLogger("prompt_enhancer.tray")
 
-@cache
-def _prism_source() -> Image.Image:
-    """Load the approved artwork once, including in frozen builds."""
+@lru_cache(maxsize=2)
+def _render_prism(size: int) -> Image.Image:
+    """Retain the two common renders, never the full decoded artwork."""
     with Image.open(Path(__file__).with_name("prism.png")) as source:
-        return source.convert("RGBA")
+        inset_x = source.width / 15
+        inset_y = source.height / 10
+        with source.convert("RGBA") as rgba:
+            return rgba.resize(
+                (size, size), Image.Resampling.LANCZOS,
+                box=(inset_x, inset_y, source.width - inset_x, source.height - inset_y),
+            )
 
 
 def create_main_logo_image(size: int = 64) -> Image.Image:
     """Return a fresh icon so tray state badges cannot alter the master."""
-    source = _prism_source()
-    # Keep the sparkle inside the frame and give the thin strokes a
-    # little more vertical coverage at taskbar sizes.
-    inset_x = source.width / 15
-    inset_y = source.height / 10
-    return source.resize(
-        (size, size), Image.Resampling.LANCZOS,
-        box=(inset_x, inset_y, source.width - inset_x, source.height - inset_y),
-    )
+    return _render_prism(size).copy()
 
 
 def create_tray_icon_image(state: str = "active", size: int = 64) -> Image.Image:
@@ -224,6 +222,9 @@ class TrayController:
             visual = "active"
             tooltip = "PromptChord — Active"
 
+        # Capture, refinement and verification share one busy indicator.
+        if visual == self._state == "refining":
+            return
         self._state = visual
         if self._icon is None:
             return

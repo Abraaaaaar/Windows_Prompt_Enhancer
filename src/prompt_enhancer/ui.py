@@ -16,6 +16,7 @@ import ctypes
 import logging
 from pathlib import Path
 import queue
+import threading
 import tkinter as tk
 import webbrowser
 from typing import Callable, Optional, Protocol
@@ -162,6 +163,9 @@ class TkStatusPresenter:
         self.toast_position = toast_position
         self._on_copy_fallback = on_copy_fallback
         self._icon_path = icon_path
+        self._ui_thread = threading.get_ident()
+        self._pending = threading.Event()
+        self._draining = False
         self._queue: "queue.Queue[tuple[str, tuple]]" = queue.Queue()
         try:
             ctk.set_appearance_mode("dark")
@@ -399,15 +403,38 @@ class TkStatusPresenter:
         self._root.wait_window(dialog)
         return accepted["ok"]
 
+    def _enqueue(self, item: tuple[str, tuple]) -> None:
+        if not self._stopped:
+            self._queue.put(item)
+            if threading.get_ident() == self._ui_thread:
+                self._root.after_idle(self._drain_queue)
+            else:
+                self._pending.set()
+
+    def _notify_tk(self) -> None:
+        # Keep Tk calls out of hotkey and pipeline threads. A worker holding
+        # a pipeline lock must never block waiting for the Tk thread.
+        while self._pending.wait():
+            self._pending.clear()
+            if self._stopped:
+                return
+            try:
+                self._root.event_generate("<<PromptChordPending>>", when="tail")
+            except (RuntimeError, tk.TclError):
+                # Re-enter the wait loop if Tk was temporarily unavailable.
+                # The watchdog drains any missed notification on the UI thread.
+                if self._stopped:
+                    return
+
     # Thread-safe external API (safe to call from hotkey/worker threads)
     def show_toast(self, message: str, level: str = "info", duration_ms: int = 2400) -> None:
-        self._queue.put(("toast", (message, level, duration_ms)))
+        self._enqueue(("toast", (message, level, duration_ms)))
 
     def hide_toast(self) -> None:
-        self._queue.put(("hide_toast", ()))
+        self._enqueue(("hide_toast", ()))
 
     def show_fallback_dialog(self, reason: str, refined_text: str) -> None:
-        self._queue.put(("fallback", (reason, refined_text)))
+        self._enqueue(("fallback", (reason, refined_text)))
 
     def schedule_setup_dialog(
         self,
@@ -416,14 +443,14 @@ class TkStatusPresenter:
         on_saved: Optional[Callable[[], None]] = None,
     ) -> None:
         """Open the privacy/API-key setup dialog safely from a background thread (e.g. tray menu)."""
-        self._queue.put(("setup", (config, credential_manager, on_saved)))
+        self._enqueue(("setup", (config, credential_manager, on_saved)))
 
     def schedule_callback(self, fn: Callable[[], None]) -> None:
         """Schedule an arbitrary UI callback safely onto the main Tk thread."""
-        self._queue.put(("callback", (fn,)))
+        self._enqueue(("callback", (fn,)))
 
     def request_shutdown(self) -> None:
-        self._queue.put(("shutdown", ()))
+        self._enqueue(("shutdown", ()))
 
     def _compute_toast_xy(self, width: int, height: int) -> tuple[int, int]:
         screen_w = self._root.winfo_screenwidth()
@@ -692,9 +719,11 @@ class TkStatusPresenter:
         copy_btn.pack(side="right")
         copy_btn_ref["btn"] = copy_btn
 
-    def _poll_queue(self) -> None:
-        if self._stopped:
+    def _drain_queue(self, _event=None) -> None:
+        # Nested Tk loops (for example setup dialogs) must not reorder work.
+        if self._stopped or self._draining:
             return
+        self._draining = True
         try:
             while True:
                 action, args = self._queue.get_nowait()
@@ -721,14 +750,40 @@ class TkStatusPresenter:
                     logger.exception("Unhandled error in UI queue action '%s'", action)
         except queue.Empty:
             pass
-        self._root.after(40, self._poll_queue)
+        finally:
+            self._draining = False
+
+    def _check_pending(self) -> None:
+        # Low-frequency fallback for Tk builds without cross-thread events.
+        if not self._stopped:
+            self._drain_queue()
+            if not self._stopped:
+                self._root.after(1000, self._check_pending)
 
     def run_mainloop(self) -> None:
-        self._root.after(40, self._poll_queue)
+        self._root.bind("<<PromptChordPending>>", self._drain_queue, add="+")
+        # PromptChord fixes the appearance to dark. Leave DPI tracking alone.
+        tracker = getattr(ctk, "AppearanceModeTracker", None)
+        interval = getattr(tracker, "update_loop_interval", None)
+        if interval is not None:
+            tracker.update_loop_interval = 1000
         try:
+            notifier = threading.Thread(target=self._notify_tk, daemon=True, name="TkWake")
+            # CTk can pump events before entering Tcl's main loop. Drain
+            # startup work locally before allowing cross-thread notifications.
+            def start_notifications() -> None:
+                self._pending.clear()
+                self._check_pending()
+                if not self._stopped:
+                    notifier.start()
+
+            self._root.after(0, start_notifications)
             self._root.mainloop()
         finally:
+            if interval is not None:
+                tracker.update_loop_interval = interval
             self._stopped = True
+            self._pending.set()
             self._destroy_toast()
             try:
                 self._root.destroy()

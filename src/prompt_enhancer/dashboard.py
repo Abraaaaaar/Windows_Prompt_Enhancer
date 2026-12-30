@@ -340,10 +340,12 @@ class DashboardWindow:
         assert self._win is not None
         self._sync_from_config()
         self._win.deiconify()
-        apply_window_icon(self._win, self._icon_path)
+        # _build_window sets the icon once. Withdraw/deiconify retains the native icons.
         self._win.lift()
         self._win.focus_force()
-        self._schedule_refresh()
+        # Sync already refreshed the metrics. Repeated activations share one timer.
+        if self._refresh_job is None:
+            self._refresh_job = self._root.after(1000, self._schedule_refresh)
 
     def hide(self) -> None:
         for item in self._help.values():
@@ -572,12 +574,10 @@ class DashboardWindow:
         main_area.grid_rowconfigure(0, weight=1)
         main_area.grid_columnconfigure(0, weight=1)
 
-        self._pages = {
-            "model": self._build_model_page(main_area),
-            "modes": self._build_modes_page(main_area),
-            "hotkeys": self._build_hotkeys_page(main_area),
-            "safety": self._build_safety_page(main_area),
-        }
+        # Build secondary pages on first visit. Keep each page and its edits until
+        # this native window is destroyed.
+        self._main_area = main_area
+        self._pages = {"model": self._build_model_page(main_area)}
 
         # Subtle bottom status strip
         status_bar = ctk.CTkFrame(
@@ -605,6 +605,18 @@ class DashboardWindow:
     def _select_tab(self, tab_id: str) -> None:
         for item in self._help.values():
             item.close()
+        if tab_id not in self._pages:
+            build = {
+                "modes": self._build_modes_page,
+                "hotkeys": self._build_hotkeys_page,
+                "safety": self._build_safety_page,
+            }[tab_id]
+            self._pages[tab_id] = build(self._main_area)
+            if tab_id == "modes":
+                self._refresh_mode_selector()
+        if tab_id == "safety":
+            self._refresh_allowlist_ui()
+            self._refresh_security_labels()
         self._active_tab = tab_id
         for key, frame in self._pages.items():
             if key == tab_id:
@@ -1412,8 +1424,10 @@ class DashboardWindow:
         self._auto_select_var.set(self.config.auto_select_enabled)
 
         self._refresh_mode_selector()
-        self._refresh_allowlist_ui()
-        self._refresh_security_labels()
+        # Avoid rebuilding hidden rows and querying Vault and shortcuts on reopen.
+        if self._active_tab == "safety":
+            self._refresh_allowlist_ui()
+            self._refresh_security_labels()
         self._refresh_live_metrics()
 
     def _refresh_live_metrics(self) -> None:
@@ -1449,6 +1463,7 @@ class DashboardWindow:
             self._stat_labels["cost"].configure(text=f"${snap.estimated_cost_usd:.4f}")
 
     def _schedule_refresh(self) -> None:
+        self._refresh_job = None
         if self._win is None or not self._win.winfo_exists() or self._win.state() == "withdrawn":
             return
         self._refresh_live_metrics()

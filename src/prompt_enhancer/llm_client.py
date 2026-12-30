@@ -13,27 +13,27 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
-from typing import Callable, List, Optional
+from typing import TYPE_CHECKING, Callable, List, Optional
 
-from google import genai
-from google.genai import errors as genai_errors
-from google.genai import types as genai_types
+if TYPE_CHECKING:
+    from google import genai
+    from google.genai import types as genai_types
 
 from prompt_enhancer.config import DEFAULT_GENERAL_SYSTEM_PROMPT, AppConfig, ModeDefinition
 from prompt_enhancer.model_capabilities import validate_thinking
 from prompt_enhancer.credentials import CredentialManager, CredentialNotConfiguredError
 
-_THINKING_LEVEL_MAP = {
-    "default": None,
-    "minimal": genai_types.ThinkingLevel.MINIMAL,
-    "low": genai_types.ThinkingLevel.LOW,
-    "medium": genai_types.ThinkingLevel.MEDIUM,
-    "high": genai_types.ThinkingLevel.HIGH,
-}
-
-
 class PromptEnhancerError(RuntimeError):
     """Base error raised by the prompt enhancement engine."""
+
+
+def load_sdk():
+    """Load the SDK only for an initialized app or a direct engine request."""
+    try:
+        import google.genai as sdk
+    except ImportError as exc:
+        raise PromptEnhancerError("Gemini SDK unavailable. Repair the installation.") from exc
+    return sdk
 
 
 class InputValidationError(PromptEnhancerError):
@@ -78,14 +78,16 @@ def build_thinking_config(
     validate_thinking(model, key)
     if key == "default":
         return None
+    genai_types = load_sdk().types
     if "gemini-2.5" in model.lower():
         budget = 0 if key == "minimal" else (1024 if key == "low" else -1)
         return genai_types.ThinkingConfig(thinking_budget=budget)
-    return genai_types.ThinkingConfig(thinking_level=_THINKING_LEVEL_MAP[key])
+    return genai_types.ThinkingConfig(thinking_level=genai_types.ThinkingLevel[key.upper()])
 
 
 def request_options(timeout_ms: int) -> genai_types.HttpOptions:
     # Own retries at the application layer. Older SDKs lack configurable retries.
+    genai_types = load_sdk().types
     options = genai_types.HttpOptions(timeout=timeout_ms)
     if hasattr(genai_types, "HttpRetryOptions"):
         options.retry_options = genai_types.HttpRetryOptions(attempts=1)
@@ -160,7 +162,7 @@ class PromptEnhancementEngine:
     @staticmethod
     def _default_client_factory(api_key: str, timeout_seconds: float) -> genai.Client:
         timeout_ms = max(1000, int(timeout_seconds * 1000))
-        return genai.Client(
+        return load_sdk().Client(
             api_key=api_key,
             http_options=request_options(timeout_ms),
         )
@@ -213,6 +215,8 @@ class PromptEnhancementEngine:
         if api_key and (api_key in validated_draft or api_key in mode.system_prompt):
             raise InputValidationError("Remove your Gemini key from the text or mode instructions.")
         client = self._client_factory(api_key, cfg.request_timeout_seconds)
+        sdk = load_sdk()
+        genai_types = sdk.types
         gen_config = genai_types.GenerateContentConfig(
             system_instruction=mode.system_prompt,
             temperature=float(cfg.temperature),
@@ -244,7 +248,7 @@ class PromptEnhancementEngine:
                     config=gen_config,
                 )
                 break
-            except genai_errors.APIError as exc:
+            except sdk.errors.APIError as exc:
                 code = getattr(exc, "code", None)
                 if code == 503 and attempt < self.max_retries:
                     time.sleep(0.8)
