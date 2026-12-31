@@ -34,7 +34,7 @@ from prompt_enhancer.llm_client import (
 )
 from prompt_enhancer.stats import SessionStats
 from prompt_enhancer.ui import StatusPresenter
-from prompt_enhancer.undo import UndoManager
+from prompt_enhancer.undo import UndoManager, replacement_text
 from prompt_enhancer.window_inspector import TargetContext, WindowInspector
 
 logger = logging.getLogger("prompt_enhancer.pipeline")
@@ -85,6 +85,7 @@ class RefinementPipeline:
         self._state = PipelineState.UNINITIALIZED
         self._state_lock = threading.Lock()
         self._op_lock = threading.Lock()
+        self._closing = threading.Event()
         self._last_activate_monotonic = 0.0
 
     @property
@@ -165,8 +166,16 @@ class RefinementPipeline:
             self._notify_state(changed_state)
         return current
 
+    def begin_shutdown(self) -> None:
+        """Stop new input injection while allowing pending clipboard cleanup."""
+        self._closing.set()
+
+    def wait_for_idle(self) -> None:
+        with self._op_lock:
+            pass
+
     def _can_dispatch(self, target: TargetContext, sequence: int) -> bool:
-        return bool(sequence and self.clipboard.get_sequence_number() == sequence
+        return bool(not self._closing.is_set() and sequence and self.clipboard.get_sequence_number() == sequence
                     and self.window_inspector.is_same_foreground(target))
 
     def _capture_selection(
@@ -326,6 +335,8 @@ class RefinementPipeline:
             return OperationOutcome(status="busy", detail="Overlapping request ignored.")
 
         try:
+            if self._closing.is_set():
+                return OperationOutcome(status="closing", detail="PromptChord is closing.")
             self._set_state(PipelineState.CAPTURING)
 
             target = self.window_inspector.capture_foreground()
@@ -437,7 +448,8 @@ class RefinementPipeline:
             # Safe to paste in place
             try:
                 paste_seq = self.clipboard.write_text(
-                    result.refined_text, expected_sequence=latest_util_seq
+                    replacement_text(target.app_identity, draft, result.refined_text),
+                    expected_sequence=latest_util_seq,
                 )
             except ClipboardLockError as exc:
                 self.clipboard.restore_if_unchanged(snapshot, expected_sequence=latest_util_seq)
@@ -520,6 +532,8 @@ class RefinementPipeline:
             return OperationOutcome(status="busy", detail="Overlapping request ignored.")
 
         try:
+            if self._closing.is_set():
+                return OperationOutcome(status="closing", detail="PromptChord is closing.")
             target = self.window_inspector.capture_foreground()
             if target is None or not target.pid or (
                 expected_target is not None and (target.hwnd, target.pid) != expected_target
@@ -555,7 +569,9 @@ class RefinementPipeline:
                 )
 
             assert self.undo_manager.record is not None
-            original_draft = self.undo_manager.record.original_draft
+            original_draft = replacement_text(
+                self.undo_manager.record.app_identity, selected_text, self.undo_manager.record.original_draft
+            )
 
             try:
                 if not self._can_dispatch(target, util_seq):

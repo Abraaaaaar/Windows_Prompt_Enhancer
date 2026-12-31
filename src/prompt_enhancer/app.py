@@ -14,7 +14,7 @@ from prompt_enhancer.clipboard import TransactionalClipboard
 from prompt_enhancer.config import AppConfig, load_config, save_config
 from prompt_enhancer.credentials import CredentialManager, configure_safe_logging
 from prompt_enhancer.dashboard import DashboardWindow
-from prompt_enhancer.hotkeys import create_hotkey_backend
+from prompt_enhancer.hotkeys import PynputHotkeyBackend, create_hotkey_backend
 from prompt_enhancer.launcher import (
     SingleInstanceGuard,
     default_desktop_shortcut_path,
@@ -31,7 +31,7 @@ from prompt_enhancer.stats import SessionStats
 from prompt_enhancer.tray import TrayController, save_app_ico
 from prompt_enhancer.ui import TkStatusPresenter
 from prompt_enhancer.undo import UndoManager
-from prompt_enhancer.window_inspector import WindowInspector
+from prompt_enhancer.window_inspector import WindowInspector, get_process_image_path
 
 
 class PromptEnhancerApp:
@@ -49,6 +49,7 @@ class PromptEnhancerApp:
         self._explicit_config_path = explicit_config_path
         self._enable_tray = enable_tray
         self.logger = configure_safe_logging(logging.INFO)
+        self._shutdown_started = threading.Lock()
         self.instance_guard = SingleInstanceGuard()
         self.credential_manager = CredentialManager()
         self.clipboard = TransactionalClipboard()
@@ -243,6 +244,32 @@ class PromptEnhancerApp:
     def _dispatch_async(self, fn) -> None:
         threading.Thread(target=fn, daemon=True).start()
 
+    def _dispatch_word_undo(self) -> bool:
+        # Word otherwise handles Ctrl+Alt+Z as navigation before Ctrl+C runs.
+        pipeline = self.pipeline
+        record = self.undo_manager.record
+        if not pipeline or not record or record.app_identity.casefold() != "winword.exe":
+            return False
+        key = self.window_inspector.foreground_key()
+        if pipeline.state != PipelineState.IDLE or not self.undo_manager.verify_window(*key)[0]:
+            return False
+        self._dispatch_async(lambda: pipeline.trigger_undo(expected_target=key))
+        return True
+
+    def _dispatch_whatsapp_general(self) -> bool:
+        # WhatsApp opens its profile on Ctrl+Alt+P. Pin the target before dispatch.
+        pipeline = self.pipeline
+        if not pipeline or pipeline.state != PipelineState.IDLE:
+            return False
+        key = self.window_inspector.foreground_key()
+        if not all(key):
+            return False
+        name = Path(get_process_image_path(key[1])).name.casefold()
+        if name not in {"whatsapp.root.exe", "whatsapp.exe"}:
+            return False
+        self._dispatch_async(lambda: pipeline.refine_selection("general", expected_target=key))
+        return True
+
     def _register_hotkeys(self) -> None:
         assert self.pipeline is not None
         hk = self.config.hotkeys
@@ -268,22 +295,36 @@ class PromptEnhancerApp:
         for mode_id, mode_def in self.config.modes.items():
             if mode_id not in ("general", "coding") and mode_def.hotkey:
                 bindings[mode_def.hotkey] = lambda m=mode_id: dispatch_edit(m)
+        if isinstance(self.hotkey_backend, PynputHotkeyBackend):
+            chords = self.hotkey_backend.scoped_chords
+            chords.clear()
+            self.hotkey_backend.exit_key = None
+            if hk.exit_app.lower() == "ctrl+alt+q":
+                self.hotkey_backend.exit_key = ord("Q")
+                chords[ord("Q")] = self._claim_exit
+            if hk.undo.lower() == "ctrl+alt+z":
+                chords[ord("Z")] = self._dispatch_word_undo
+            if hk.general_mode.lower() == "ctrl+alt+p":
+                chords[ord("P")] = self._dispatch_whatsapp_general
         self.hotkey_backend.register(bindings)
 
+    def _claim_exit(self) -> bool:
+        self.shutdown()
+        return True
+
     def shutdown(self) -> None:
+        # Hotkey and tray callbacks must return promptly. Tk owns its widgets
+        # and run() releases the listener, tray and mutex once the loop exits.
+        if not self._shutdown_started.acquire(blocking=False):
+            return
+        if self.pipeline is not None:
+            self.pipeline.begin_shutdown()
+        self._dispatch_async(self._finish_shutdown)
+
+    def _finish_shutdown(self) -> None:
         self.logger.info("Shutting down PromptChord.")
-        self.undo_manager.clear()
-        if self.dashboard is not None:
-            try:
-                self.dashboard.destroy()
-            except Exception:
-                pass
-        if self.tray is not None:
-            self.tray.stop()
-        try:
-            self.hotkey_backend.stop()
-        except Exception:
-            pass
+        if self.pipeline is not None:
+            self.pipeline.wait_for_idle()
         if self.presenter is not None:
             self.presenter.request_shutdown()
 

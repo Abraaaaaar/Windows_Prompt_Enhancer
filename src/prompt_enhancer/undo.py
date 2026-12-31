@@ -5,7 +5,7 @@ Security & safety invariants:
 - Authorizes undo replacement ONLY when:
   1. An `AVAILABLE` UndoRecord exists, AND
   2. Active target window `(hwnd, pid)` matches the original replacement target, AND
-  3. Current selected text matches `refined_text` exactly.
+  3. Current selected text matches the refinement after editor-specific newline handling.
 """
 
 from __future__ import annotations
@@ -29,6 +29,24 @@ class UndoRecord:
     target_window_pid: int
     app_identity: str
     operation_state: UndoOperationState = UndoOperationState.AVAILABLE
+
+
+def _paragraph_end(text: str) -> str:
+    if text.endswith("\r\n"):
+        return "\r\n"
+    return text[-1:] if text.endswith(("\r", "\n")) else ""
+
+
+def replacement_text(app_identity: str, selected: str, replacement: str) -> str:
+    """Keep the selected Word paragraph boundary without joining adjacent paragraphs."""
+    if app_identity.casefold() != "winword.exe":
+        return replacement
+    end = _paragraph_end(selected)
+    body = replacement.removesuffix(_paragraph_end(replacement))
+    # A Word selection may contain the separator before the next word.
+    if selected.removesuffix(end).endswith(" ") and not body.endswith(" "):
+        body += " "
+    return body + end
 
 
 class UndoManager:
@@ -79,6 +97,14 @@ class UndoManager:
         # Normalize CRLF vs LF differences that some Windows editors introduce on paste/copy.
         norm_current = current_text.replace("\r\n", "\n")
         norm_refined = self._record.refined_text.replace("\r\n", "\n")
+        if self._record.app_identity.casefold() == "winword.exe":
+            # Allow one Word separator before an optional paragraph mark.
+            norm_current = norm_current.replace("\r", "\n")
+            norm_refined = norm_refined.replace("\r", "\n")
+            if not norm_refined.endswith("\n"):
+                norm_current = norm_current.removesuffix("\n")
+            if not norm_refined.endswith(" "):
+                norm_current = norm_current.removesuffix(" ")
         if norm_current != norm_refined:
             return False, "Undo aborted: text no longer matches the refined prompt."
         return True, "Refined text verified."

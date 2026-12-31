@@ -183,6 +183,8 @@ class TkStatusPresenter:
         self._toast_anim_id: Optional[str] = None
         self._toast_pulse_id: Optional[str] = None
         self._stopped = False
+        self._exit_requested = threading.Event()
+        self._setup_dialog = None
 
     @property
     def root(self) -> tk.Tk:
@@ -400,7 +402,11 @@ class TkStatusPresenter:
         ).pack(side="right", padx=(0, SPACING.sm))
 
         dialog.grab_set()
-        self._root.wait_window(dialog)
+        self._setup_dialog = dialog
+        try:
+            self._root.wait_window(dialog)
+        finally:
+            self._setup_dialog = None
         return accepted["ok"]
 
     def _enqueue(self, item: tuple[str, tuple]) -> None:
@@ -450,6 +456,7 @@ class TkStatusPresenter:
         self._enqueue(("callback", (fn,)))
 
     def request_shutdown(self) -> None:
+        self._exit_requested.set()
         self._enqueue(("shutdown", ()))
 
     def _compute_toast_xy(self, width: int, height: int) -> tuple[int, int]:
@@ -721,6 +728,10 @@ class TkStatusPresenter:
 
     def _drain_queue(self, _event=None) -> None:
         # Nested Tk loops (for example setup dialogs) must not reorder work.
+        if self._exit_requested.is_set() and self._setup_dialog is not None:
+            # Release a nested wait_window so the outer drain can finish.
+            self._setup_dialog.destroy()
+            self._setup_dialog = None
         if self._stopped or self._draining:
             return
         self._draining = True
@@ -778,14 +789,14 @@ class TkStatusPresenter:
                     notifier.start()
 
             self._root.after(0, start_notifications)
-            self._root.mainloop()
+            # The root is permanently withdrawn. CTk's titlebar initialization
+            # pumps callbacks before mainloop starts, losing an early quit().
+            # Enter Tcl directly and let the visible CTk toplevels style themselves.
+            tk.Tk.mainloop(self._root)
         finally:
             if interval is not None:
                 tracker.update_loop_interval = interval
             self._stopped = True
             self._pending.set()
             self._destroy_toast()
-            try:
-                self._root.destroy()
-            except Exception:
-                pass
+            self._root.destroy()

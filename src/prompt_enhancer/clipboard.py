@@ -21,6 +21,7 @@ from enum import Enum
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import pywintypes
+import win32api
 import win32clipboard
 import win32con
 import win32process
@@ -39,6 +40,86 @@ _kernel32.GlobalLock.restype = ctypes.c_void_p
 
 _kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
 _kernel32.GlobalUnlock.restype = ctypes.c_int
+
+_WHATSAPP_FAMILY = "5319275A.WhatsAppDesktop_cv1g1gvanyjgm"
+_QUERY_LIMITED = 0x1000
+
+
+class _ProcessEntry(ctypes.Structure):
+    """PROCESSENTRY32W for a read-only Windows process snapshot."""
+
+    _fields_ = [
+        ("size", ctypes.c_ulong), ("usage", ctypes.c_ulong), ("pid", ctypes.c_ulong),
+        ("heap", ctypes.c_size_t), ("module", ctypes.c_ulong), ("threads", ctypes.c_ulong),
+        ("parent", ctypes.c_ulong), ("priority", ctypes.c_long), ("flags", ctypes.c_ulong),
+        ("image", ctypes.c_wchar * 260),
+    ]
+
+
+_kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+_kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_ulong, ctypes.c_ulong]
+for _query in (_kernel32.Process32FirstW, _kernel32.Process32NextW):
+    _query.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessEntry)]
+_kernel32.GetPackageFamilyName.argtypes = [
+    ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_wchar_p,
+]
+
+
+def _process_family(handle) -> Optional[str]:
+    name = ctypes.create_unicode_buffer(256)
+    length = ctypes.c_uint32(len(name))
+    if _kernel32.GetPackageFamilyName(int(handle), ctypes.byref(length), name) != 0:
+        return None
+    return name.value
+
+
+def _whatsapp_process_pair(target_pid: int, owner_pid: int) -> bool:
+    snapshot = _kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        return False
+    try:
+        entry = _ProcessEntry()
+        entry.size = ctypes.sizeof(entry)
+        found = _kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        root = child = False
+        while found:
+            if entry.pid == target_pid:
+                root = entry.image.casefold() == "whatsapp.root.exe"
+            elif entry.pid == owner_pid:
+                child = (entry.parent == target_pid and entry.image.casefold() == "msedgewebview2.exe")
+            if root and child:
+                return True
+            found = _kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        return False
+    finally:
+        win32api.CloseHandle(snapshot)
+
+
+def _verified_whatsapp_owner(target_pid: int, owner_pid: int) -> bool:
+    """Only the packaged desktop host's own WebView2 browser can delegate a copy."""
+    if not target_pid or not owner_pid:
+        return False
+    try:
+        target = win32api.OpenProcess(_QUERY_LIMITED, False, target_pid)
+        try:
+            if _process_family(target) != _WHATSAPP_FAMILY:
+                return False
+            owner = win32api.OpenProcess(_QUERY_LIMITED, False, owner_pid)
+            try:
+                # Hold both handles through the snapshot. Reject stale parent IDs.
+                return (
+                    _process_family(owner) == _WHATSAPP_FAMILY
+                    and win32process.GetProcessTimes(target)["CreationTime"]
+                    <= win32process.GetProcessTimes(owner)["CreationTime"]
+                    and _whatsapp_process_pair(target_pid, owner_pid)
+                )
+            finally:
+                owner.Close()
+        finally:
+            target.Close()
+    except (OSError, pywintypes.error):
+        return False
+
 
 _UNSUPPORTED_STANDARD_FORMATS = {
     win32con.CF_BITMAP,
@@ -253,8 +334,16 @@ class TransactionalClipboard:
                     pid = win32process.GetWindowThreadProcessId(owner)[1] if owner else None
                 except pywintypes.error:
                     pid = None
-                if not pid or pid != owner_pid:
+                if not pid or (pid != owner_pid and not _verified_whatsapp_owner(owner_pid, pid)):
                     raise ClipboardChangedError("Could not verify the source of the copied text.")
+                if pid != owner_pid:
+                    self._require_sequence(expected_sequence)
+                    try:
+                        if (win32clipboard.GetClipboardOwner() != owner
+                                or win32process.GetWindowThreadProcessId(owner)[1] != pid):
+                            raise ClipboardChangedError("Clipboard owner changed during verification.")
+                    except pywintypes.error as exc:
+                        raise ClipboardChangedError("Clipboard owner unavailable.") from exc
             if not win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
                 return None
             try:
