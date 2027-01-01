@@ -1,0 +1,64 @@
+# No deployment, trust changes or actual process activation in these tests.
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\..\scripts\ci-msix-lifecycle.ps1"
+
+function Assert-HostedTestJob {}
+function Get-AppxPackage($Name) {
+    if ($Name -ne 'Local.WindowsPromptEnhancer') { throw 'Unexpected lookup' }
+    if ($state.installed) { return $fixture }
+}
+function Add-AppxPackage($Path) {
+    if ($Path -ne 'fixture.msix') { throw 'Unexpected path' }
+    $state.installed = $true
+    if ($case -eq 'partial') { throw 'Simulated partial registration' }
+}
+function Get-AppxPackageManifest($Package) {
+    [xml]'<Package><Applications><Application Id="PromptEnhancer" Executable="PromptChord.exe"/></Applications></Package>'
+}
+function Remove-AppxPackage($Package) {
+    if ($Package -cne 'fixture_full') { throw 'Unexpected removal target' }
+    $state.removed = $true
+    if ($case -ne 'stuck') { $state.installed = $false }
+}
+function Start-PackagedProbe($ApplicationId) {
+    if ($ApplicationId -cne 'fixture_family!PromptEnhancer') { throw 'Unexpected AUMID' }
+    if ($case -eq 'blocked') { throw 'Simulated activation failure' }
+    $state.activated = $true
+}
+function Test-Path($LiteralPath) {
+    if ($LiteralPath -notlike '*\Packages\fixture_family\LocalState\config.json') { throw 'Unexpected state path' }
+    return $case -eq 'stale'
+}
+function Get-Content($LiteralPath, [switch]$Raw, $Encoding) {
+    if (!$state.activated) { throw 'No activation' }
+    if ($case -eq 'missing') { throw 'Missing configuration' }
+    if ($case -eq 'consent') { return '{"privacy_notice_accepted":true,"auto_select_enabled":false}' }
+    return '{"privacy_notice_accepted":false,"auto_select_enabled":false}'
+}
+function Set-Content($LiteralPath, $Encoding) {
+    process { $state.report += "$_ " }
+}
+
+$fixture = [pscustomobject]@{
+    Name='Local.WindowsPromptEnhancer'; Publisher='CN=Local Packaging Test'
+    PackageFullName='fixture_full'; PackageFamilyName='fixture_family'
+    Version='1.0.0.0'; Architecture='X64'; Status='Ok'
+}
+foreach ($case in 'success','existing','partial','blocked','stale','missing','consent','stuck','foreign') {
+    $state = @{installed=($case -eq 'existing'); removed=$false; activated=$false; report=''}
+    if ($case -eq 'foreign') { $fixture.Publisher = 'CN=Unexpected' }
+    $failed = $false
+    try { Test-ProvisionalPackage 'fixture.msix' } catch { $failed = $true }
+    $stage = switch ($case) {
+        'success' { 'Removal passed' }
+        'stuck' { 'Removal failed' }
+        { $_ -in 'existing','partial','foreign' } { 'Installation failed' }
+        default { 'Activation failed' }
+    }
+    if ($failed -ne ($case -ne 'success') -or $state.report -notmatch $stage -or
+        $state.removed -ne ($case -notin 'existing','foreign') -or
+        $state.installed -ne ($case -in 'existing','foreign','stuck')) {
+        throw "Unexpected result for $case - $($state.report)"
+    }
+    Write-Host "Passed simulation $case"
+}

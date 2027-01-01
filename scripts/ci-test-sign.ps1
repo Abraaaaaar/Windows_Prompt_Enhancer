@@ -41,6 +41,9 @@ try {
     if ((Get-FileHash $source).Hash -ne $originalHash) { throw 'Unsigned input changed.' }
     "- Disposable test MSIX SHA256 $((Get-FileHash $copy).Hash)" |
         Set-Content build/test-signatures.txt -Encoding ASCII
+    # Keep the public test leaf trusted through removal, including failure paths.
+    . "$PSScriptRoot\ci-msix-lifecycle.ps1"
+    Test-ProvisionalPackage -PackagePath $copy
 } finally {
     try {
         $leaf = "Cert:\LocalMachine\TrustedPeople\$($cert.Thumbprint)"

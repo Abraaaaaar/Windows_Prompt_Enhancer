@@ -35,6 +35,23 @@ jobs:
           python-version: '3.13.13'
           architecture: x64
 
+      - name: Check Windows App Certification Kit availability only
+        id: wack
+        run: |
+          $kit = Get-Command appcert.exe -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty Source
+          if (!$kit) {
+            $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) |
+              ForEach-Object { Join-Path $_ 'Windows Kits' } |
+              Where-Object { Test-Path -LiteralPath $_ }
+            $kit = $roots | ForEach-Object {
+              Get-ChildItem -LiteralPath $_ -Filter appcert.exe -File -Recurse -ErrorAction Stop
+            } | Select-Object -First 1 -ExpandProperty FullName
+          }
+          $status = if ($kit) { "found (version $((Get-Item -LiteralPath $kit).VersionInfo.FileVersion))" } else { 'not found in PATH or Windows Kits' }
+          "availability=$status" >> $env:GITHUB_OUTPUT
+          Write-Host "WACK $status. No certification tests started."
+
       - name: Install locked wheels in a clean environment
         id: lock
         run: |
@@ -68,8 +85,13 @@ jobs:
           & $py scripts/build_msix.py --package-version 1.0.0.0 --makeappx "$sdk/makeappx.exe"
           "SDK_BIN=$sdk" >> $env:GITHUB_ENV
 
-      - name: Sign and verify a disposable MSIX copy
+      - name: Test package lifecycle failure handling with simulated Windows commands
+        shell: powershell
+        run: ./tests/test-msix-lifecycle.ps1
+
+      - name: Test sign, install, activate and remove the provisional MSIX
         id: sign
+        timeout-minutes: 6
         shell: powershell
         env:
           PHASE8H_RUNNER: ${{ runner.environment }}
@@ -95,6 +117,7 @@ jobs:
           TEST_RESULT: ${{ steps.tests.outcome }}
           BUILD_RESULT: ${{ steps.package.outcome }}
           SIGN_RESULT: ${{ steps.sign.outcome }}
+          WACK_RESULT: ${{ steps.wack.outputs.availability || 'unknown' }}
           SMOKE_RESULT: ${{ steps.smoke.outcome }}
         run: |
           $report = @(
@@ -103,9 +126,10 @@ jobs:
             "- Release environment $env:LOCK_RESULT"
             "- Regression suite $env:TEST_RESULT"
             "- Build and package integrity $env:BUILD_RESULT"
-            "- Temporary signing and verification $env:SIGN_RESULT"
+            "- Signing and package lifecycle $env:SIGN_RESULT"
+            "- WACK $env:WACK_RESULT (availability only)"
             "- Frozen CLI smoke tests $env:SMOKE_RESULT"
-            'Provisional identity only. Installed app, interactive testing and certification remain pending.'
+            'Provisional identity only. Interactive acceptance and Store certification remain pending.'
           )
           if (Test-Path build/results.xml) {
             $suite = ([xml](Get-Content build/results.xml -Raw)).testsuites.testsuite
@@ -115,6 +139,11 @@ jobs:
             if (Test-Path $path) { $report += "- $path SHA256 $((Get-FileHash $path).Hash)" }
           }
           if (Test-Path build/test-signatures.txt) { $report += Get-Content build/test-signatures.txt }
+          if (Test-Path build/msix-lifecycle.txt) {
+            $results = Get-Content build/msix-lifecycle.txt
+            $results | ForEach-Object { Write-Host $_ }
+            $report += $results
+          }
           $report | Set-Content phase8h-report.md
           $report >> $env:GITHUB_STEP_SUMMARY
 
