@@ -617,6 +617,13 @@ def ui_presenter(tmp_path_factory):
     icon = save_app_ico(tmp_path_factory.mktemp("ui") / "presenter.ico")
     presenter = TkStatusPresenter(icon_path=icon)
     try:
+        # Resolve Tk's lazy focus.tcl commands before any dialogs or event
+        # callbacks run. A missing navigation command must fail setup.
+        interp = presenter.root.tk
+        for command in ("tk_focusNext", "tk_focusPrev"):
+            if not interp.call("info", "commands", command):
+                interp.call("auto_load", command)
+            assert interp.call("info", "commands", command), command
         yield presenter
     finally:
         presenter.root.destroy()
