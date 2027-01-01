@@ -30,6 +30,7 @@ def test_executable_manifest_keeps_windows_defaults_and_per_monitor_dpi(onedir):
     data = MANIFEST_PATH.read_bytes()
     verify_dpi_manifest(data)
     root = ElementTree.fromstring(data)
+    assert root.findtext(".//{*}dpiAwareness") == "PerMonitorV2"
     level = root.find(".//{*}requestedExecutionLevel")
     assert level.attrib == {"level": "asInvoker", "uiAccess": "false"}
     assert root.findtext(".//{*}longPathAware") == "true"
@@ -41,7 +42,8 @@ def test_executable_manifest_keeps_windows_defaults_and_per_monitor_dpi(onedir):
 
 @pytest.mark.parametrize("before,after", [
     (b"true/pm", b"false"),
-    (b"PerMonitor", b"System"),
+    (b"PerMonitorV2", b"PerMonitor"),
+    (b"PerMonitorV2", b"System"),
     (b"2005/WindowsSettings", b"2016/WindowsSettings"),
     (b"dpiAwareness", b"missing"),
 ])

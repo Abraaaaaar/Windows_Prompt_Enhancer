@@ -28,7 +28,7 @@ def verify_dpi_manifest(data: bytes) -> None:
     """Check the actual process startup resource, including Windows XML namespaces."""
     root = ET.fromstring(data)
     settings = root.find("v3:application/v3:windowsSettings", {"v3": "urn:schemas-microsoft-com:asm.v3"})
-    for year, name, value in (("2005", "dpiAware", "true/pm"), ("2016", "dpiAwareness", "PerMonitor")):
+    for year, name, value in (("2005", "dpiAware", "true/pm"), ("2016", "dpiAwareness", "PerMonitorV2")):
         tag = f"{{http://schemas.microsoft.com/SMI/{year}/WindowsSettings}}{name}"
         if settings is None or [item.text for item in settings.findall(tag)] != [value]:
             raise ValueError(f"Invalid embedded {name} declaration, expected {value}")
