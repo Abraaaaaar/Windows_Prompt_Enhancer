@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List
 
+import win32api
+import win32con
+
 
 class HotkeyBackend:
     """Abstract interface for global hotkey registration."""
@@ -53,6 +56,38 @@ class PynputHotkeyBackend(HotkeyBackend):
     def __init__(self) -> None:
         self._bindings: Dict[str, Callable[[], None]] = {}
         self._listener = None
+        self.scoped_chords: Dict[int, Callable[[], bool]] = {}
+        self.exit_key: int | None = None
+        self._claimed_keys: set[int] = set()
+
+    def _filter_scoped_chords(self, msg, data):
+        # Only suppress an exact Ctrl+Alt chord claimed by the foreground app handler.
+        vk = data.vkCode
+        listener = self._listener
+        if vk not in self.scoped_chords or listener is None:
+            return True
+        # GlobalHotKeys ignores SendKeys. Permit automation only for the
+        # configured exit chord, never lower-integrity injections or edits.
+        if data.flags & 0x02 or (data.flags & 0x10 and vk != self.exit_key):
+            return True
+        if msg in (win32con.WM_KEYUP, win32con.WM_SYSKEYUP):
+            if vk not in self._claimed_keys:
+                return True
+            self._claimed_keys.remove(vk)
+        elif msg in (win32con.WM_KEYDOWN, win32con.WM_SYSKEYDOWN):
+            if vk not in self._claimed_keys:
+                def down(key):
+                    return bool(win32api.GetAsyncKeyState(key) & 0x8000)
+
+                extras = (win32con.VK_SHIFT, win32con.VK_LWIN, win32con.VK_RWIN, win32con.VK_RMENU)
+                if (not down(win32con.VK_CONTROL) or not down(win32con.VK_MENU)
+                        or any(down(key) for key in extras) or not self.scoped_chords[vk]()):
+                    return True
+                self._claimed_keys.add(vk)
+        else:
+            return True
+        listener.suppress_event()
+        return False
 
     def register(self, bindings: Dict[str, Callable[[], None]]) -> None:
         self._bindings = {
@@ -62,7 +97,9 @@ class PynputHotkeyBackend(HotkeyBackend):
     def start(self) -> None:
         from pynput import keyboard as pynput_keyboard
 
-        self._listener = pynput_keyboard.GlobalHotKeys(self._bindings)
+        self._claimed_keys.clear()
+        options = {"win32_event_filter": self._filter_scoped_chords} if self.scoped_chords else {}
+        self._listener = pynput_keyboard.GlobalHotKeys(self._bindings, **options)
         self._listener.start()
 
     def stop(self) -> None:

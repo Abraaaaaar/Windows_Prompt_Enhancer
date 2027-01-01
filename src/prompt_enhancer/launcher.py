@@ -2,7 +2,7 @@
 
 Because a quit Python process cannot listen for keyboard events on its own, this
 module pairs two zero-overhead native Windows mechanisms:
-1. A Start Menu `.lnk` shortcut (`%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Windows Prompt Enhancer.lnk`)
+1. A Start Menu `.lnk` shortcut (`%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\PromptChord.lnk`)
    whose native Windows `Hotkey` property (`IShellLink.SetHotkey`) launches
    `pythonw.exe -m prompt_enhancer` silently when the user presses the configured
    activation hotkey (default `ctrl+alt+o`)—even after quitting with `ctrl+alt+q`.
@@ -14,6 +14,7 @@ module pairs two zero-overhead native Windows mechanisms:
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import sys
 import threading
@@ -27,12 +28,15 @@ import winerror
 from win32com.propsys import propsys, pscon
 from win32com.shell import shell, shellcon
 
+from prompt_enhancer.package_context import local_state, package_family
+
 HOTKEYF_SHIFT = 0x01
 HOTKEYF_CONTROL = 0x02
 HOTKEYF_ALT = 0x04
 
 APP_USER_MODEL_ID = "WindowsPromptEnhancer.DesktopApp"
-DEFAULT_SHORTCUT_NAME = "Windows Prompt Enhancer.lnk"
+DEFAULT_SHORTCUT_NAME = "PromptChord.lnk"
+LEGACY_SHORTCUT_NAME = "Windows Prompt Enhancer.lnk"
 DEFAULT_MUTEX_NAME = "Local\\WindowsPromptEnhancer_SingleInstance_Mutex"
 DEFAULT_ACTIVATE_EVENT_NAME = "Local\\WindowsPromptEnhancer_Activate_Event"
 
@@ -45,6 +49,8 @@ def set_process_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> bool:
     Must be called before creating any Tk/CustomTkinter windows so Windows groups
     the running app under its own taskbar icon instead of generic `pythonw.exe`.
     """
+    if package_family():
+        return False  # Keep the manifest-provided taskbar identity.
     try:
         hr = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
         return hr == 0
@@ -92,18 +98,30 @@ def parse_windows_shortcut_hotkey(combo: str) -> int:
     return (mod_flags << 8) | vk
 
 
+def _shortcut_in(directory: Path) -> Path:
+    """Reuse our existing link so upgrades don't register a conflicting hotkey."""
+    current = directory / DEFAULT_SHORTCUT_NAME
+    legacy = directory / LEGACY_SHORTCUT_NAME
+    if not package_family() and not current.exists() and legacy.is_file():
+        try:
+            if read_launcher_shortcut_app_id(legacy) == APP_USER_MODEL_ID:
+                return legacy
+        except (OSError, pythoncom.com_error):
+            pass
+    return current
+
+
 def default_shortcut_path() -> Path:
     appdata = os.environ.get("APPDATA")
     if appdata:
-        return (
+        return _shortcut_in(
             Path(appdata)
             / "Microsoft"
             / "Windows"
             / "Start Menu"
             / "Programs"
-            / DEFAULT_SHORTCUT_NAME
         )
-    return Path.home() / DEFAULT_SHORTCUT_NAME
+    return _shortcut_in(Path.home())
 
 
 def resolve_pythonw_executable(executable: Optional[Path] = None) -> Path:
@@ -142,6 +160,9 @@ def is_launcher_shortcut_installed(shortcut_path: Optional[Path] = None) -> bool
 
 
 def default_icon_path() -> Path:
+    state = local_state()
+    if state:
+        return state / "app.ico"
     appdata = os.environ.get("APPDATA")
     if appdata:
         return Path(appdata) / "WindowsPromptEnhancer" / "app.ico"
@@ -151,7 +172,7 @@ def default_icon_path() -> Path:
 def default_desktop_shortcut_path() -> Path:
     userprofile = os.environ.get("USERPROFILE")
     base = Path(userprofile) if userprofile else Path.home()
-    return base / "Desktop" / DEFAULT_SHORTCUT_NAME
+    return _shortcut_in(base / "Desktop")
 
 
 def install_launcher_shortcut(
@@ -164,9 +185,16 @@ def install_launcher_shortcut(
     icon_path: Optional[Path] = None,
 ) -> Path:
     """Create or update a Windows `.lnk` shortcut (with custom icon and optional hotkey)."""
+    if package_family():
+        raise RuntimeError("Windows manages the packaged Start menu entry.")
     hotkey_word = parse_windows_shortcut_hotkey(hotkey_combo) if hotkey_combo else 0
     lnk_path = shortcut_path or default_shortcut_path()
     lnk_path.parent.mkdir(parents=True, exist_ok=True)
+    # Only migrate a verified legacy link, never a custom or unrelated shortcut.
+    migrate = (
+        lnk_path.name == LEGACY_SHORTCUT_NAME
+        and _shortcut_in(lnk_path.parent) == lnk_path
+    )
 
     target_exe, args = resolve_launch_target(
         executable=pythonw_path,
@@ -196,9 +224,9 @@ def install_launcher_shortcut(
         link.SetArguments(args)
         link.SetWorkingDirectory(str(work_dir))
         desc = (
-            f"Windows Prompt Enhancer (Activation Hotkey: {hotkey_combo})"
+            f"PromptChord (Activation Hotkey: {hotkey_combo})"
             if hotkey_combo
-            else "Windows Prompt Enhancer"
+            else "PromptChord"
         )
         link.SetDescription(desc)
         if hotkey_word:
@@ -222,6 +250,13 @@ def install_launcher_shortcut(
         persist.Save(str(lnk_path), 0)
     finally:
         pythoncom.CoUninitialize()
+
+    if migrate:
+        # Windows rename fails rather than overwriting a newly created link.
+        try:
+            lnk_path = lnk_path.rename(lnk_path.with_name(DEFAULT_SHORTCUT_NAME))
+        except OSError:
+            logging.getLogger(__name__).warning("Could not rename legacy shortcut", exc_info=True)
 
     try:
         shell.SHChangeNotify(shellcon.SHCNE_ASSOCCHANGED, shellcon.SHCNF_IDLIST, None, None)
@@ -274,6 +309,8 @@ def read_launcher_shortcut_app_id(shortcut_path: Optional[Path] = None) -> Optio
 
 def uninstall_launcher_shortcut(shortcut_path: Optional[Path] = None) -> bool:
     """Remove the Start Menu `.lnk` launcher shortcut if present."""
+    if package_family():
+        raise RuntimeError("Windows manages the packaged Start menu entry.")
     lnk_path = shortcut_path or default_shortcut_path()
     if not lnk_path.exists():
         return False

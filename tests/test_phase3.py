@@ -18,6 +18,7 @@ from prompt_enhancer.llm_client import EnhancementResult
 from prompt_enhancer.pipeline import PipelineState, RefinementPipeline
 from prompt_enhancer.tray import TrayController, create_tray_icon_image, save_app_ico
 from prompt_enhancer.undo import UndoManager
+from prompt_enhancer.window_inspector import EditSelection
 from tests.test_phase1_phase2 import (
     FakeClipboard,
     FakeLLMEngine,
@@ -27,6 +28,37 @@ from tests.test_phase1_phase2 import (
 )
 
 
+@pytest.mark.parametrize("case", [
+    "normal", "password", "readonly", "disabled", "masked", "browser", "timeout", "wrong_pid",
+])
+def test_auto_select_native_field_checks(monkeypatch, case):
+    from types import SimpleNamespace
+    from prompt_enhancer import window_inspector as native
+
+    target = _make_target()
+    inspector = object.__new__(native.WindowInspector)
+    monkeypatch.setattr(inspector, "is_same_foreground", lambda _: True)
+
+    def focus(thread, pointer):
+        pointer._obj.active = target.hwnd
+        pointer._obj.focus = 303
+        return True
+
+    def message(hwnd, code, *args):
+        return (case != "timeout", {0xD2: int(case == "masked"), 0x0E: 8, 0xB0: 0}[code])
+
+    style = {"password": 0x20, "readonly": 0x800, "disabled": 0x08000000}.get(case, 0)
+    monkeypatch.setattr(native, "_user32", SimpleNamespace(GetGUIThreadInfo=focus))
+    monkeypatch.setattr(native.win32process, "GetWindowThreadProcessId",
+                        lambda _: (1, 999 if case == "wrong_pid" else target.pid))
+    monkeypatch.setattr(native.win32gui, "GetClassName", lambda _: "Chrome" if case == "browser" else "Edit")
+    monkeypatch.setattr(native.win32gui, "GetWindowLong", lambda *_: style)
+    monkeypatch.setattr(native.win32gui, "SendMessageTimeout", message)
+    assert inspector.edit_selection(target) == (EditSelection(303, 0, 0, 8) if case == "normal" else None)
+    if case in {"password", "readonly", "disabled", "masked", "timeout"}:
+        assert inspector.edit_selection(target, strict=True).length < 0
+
+
 class SelectAllTrackingInspector(FakeWindowInspector):
     """Extends FakeWindowInspector with opt-in Ctrl+A tracking."""
 
@@ -34,8 +66,17 @@ class SelectAllTrackingInspector(FakeWindowInspector):
         super().__init__(clipboard, target)
         self.whole_field_text = whole_field_text
         self.select_all_count = 0
+        self.empty_selection = False
 
-    def send_select_all(self) -> int:
+    def edit_selection(self, target, *, strict=False):
+        if not self.empty_selection:
+            return None
+        n = len(self.whole_field_text)
+        return EditSelection(42, 0, n if self.select_all_count else 0, n)
+
+    def send_select_all(self, *, guard=None) -> int:
+        if guard and not guard():
+            return 0
         self.select_all_count += 1
         if self.whole_field_text:
             self.copy_responses.insert(0, self.whole_field_text)
@@ -129,8 +170,10 @@ def test_auto_select_works_only_for_allowlisted_app_when_empty_and_skips_when_hi
     assert wi.select_all_count == 0
     assert wi.paste_history == ["Refined(general): only highlighted sentence"]
 
-    # 2. Empty selection in allowlisted app -> uses opt-in Ctrl+A fallback cleanly
-    wi.copy_responses = [None]
+    # 2. Native empty selection and per-operation approval are both required.
+    wi.empty_selection = True
+    wi.copy_responses = ["ENTIRE DOCUMENT"]  # Independent pre-paste recheck.
+    pipeline.presenter.confirm_auto_select = lambda app, size, closing: True
     outcome2 = pipeline.refine_selection("general")
     assert outcome2.status == "replaced"
     assert wi.select_all_count == 1
@@ -141,6 +184,54 @@ def test_auto_select_works_only_for_allowlisted_app_when_empty_and_skips_when_hi
     undo_res = pipeline.trigger_undo()
     assert undo_res.status == "undo_text_mismatch"
     assert wi.select_all_count == 1  # unchanged!
+
+
+@pytest.mark.parametrize("case", [
+    "unknown", "selected_timeout", "cancel", "consent", "disable", "unlist",
+    "clipboard", "shutdown", "focus", "changed_length", "too_long", "field_swap",
+])
+def test_auto_select_fails_closed(case):
+    p, cfg, cb, wi, llm, _, presenter = _make_phase3_pipeline(
+        auto_select_enabled=True, allowlist=["notepad.exe"], whole_field_text="draft"
+    )
+    wi.empty_selection = case != "unknown"
+    prompts = []
+    if case == "selected_timeout":
+        wi.edit_selection = lambda target, **kw: EditSelection(42, 0, 3, 5)
+    if case == "too_long":
+        cfg.max_input_length = 3
+
+    def confirm(app, length, closing):
+        prompts.append((app, length))
+        if case == "consent":
+            cfg.privacy_notice_accepted = False
+        elif case == "disable":
+            cfg.auto_select_enabled = False
+        elif case == "unlist":
+            cfg.auto_select_allowlist.clear()
+        elif case == "clipboard":
+            cb.simulate_external_copy("new clipboard")
+        elif case == "shutdown":
+            p.begin_shutdown()
+        elif case == "focus":
+            wi.current_target = _make_target(hwnd=44)
+        elif case == "changed_length":
+            wi.whole_field_text = "changed"
+        elif case == "field_swap":
+            wi.edit_selection = lambda target: EditSelection(55, 0, 0, 5)
+        return case != "cancel"
+
+    presenter.confirm_auto_select = confirm
+    assert p.refine_selection("general").status == "capture_failed"
+    assert not llm.calls and not wi.paste_history and not wi.select_all_count
+    assert prompts == ([] if case in {"unknown", "selected_timeout", "too_long"}
+                       else [("notepad.exe", 5)])
+    assert cb.read_unicode_text() == ("new clipboard" if case == "clipboard" else "Existing user clipboard")
+
+
+def test_malformed_auto_select_settings_are_not_consent():
+    cfg = AppConfig.from_dict({"auto_select_enabled": "false", "auto_select_allowlist": {"browser.exe": 1}})
+    assert not cfg.auto_select_enabled and not cfg.auto_select_allowlist
 
 
 # ---------------------------------------------------------------------------
@@ -161,7 +252,7 @@ def test_tray_icon_rendering_and_ico_export(tmp_path: Path) -> None:
     assert ico_path.stat().st_size > 0
 
 
-def test_tray_controller_state_transitions_and_dynamic_labels() -> None:
+def test_tray_controller_state_transitions_and_dynamic_labels(monkeypatch) -> None:
     state_flags = {"paused": False, "installed": False}
     tray = TrayController(
         model_name="gemini-3.5-flash-lite",
@@ -180,7 +271,12 @@ def test_tray_controller_state_transitions_and_dynamic_labels() -> None:
     assert "Install Start Menu Hotkey" in tray._launcher_label()
     assert "Active" in tray._status_text()
 
+    from unittest.mock import Mock
+    tray._icon = Mock()
+    tray.update_state("CAPTURING")
     tray.update_state("REFINING")
+    tray.update_state("VERIFYING_TARGET")
+    tray._icon.update_menu.assert_called_once()
     assert "Refining" in tray._status_text()
 
     state_flags["paused"] = True
@@ -189,6 +285,9 @@ def test_tray_controller_state_transitions_and_dynamic_labels() -> None:
     assert "Paused" in tray._status_text()
     assert tray._pause_label() == "Resume Hotkeys"
     assert "Remove Start Menu Hotkey" in tray._launcher_label()
+    assert any("Start Menu Hotkey" in str(item.text) for item in tray._build_menu())
+    monkeypatch.setattr("prompt_enhancer.tray.package_family", lambda: "Local.Test")
+    assert not any("Start Menu Hotkey" in str(item.text) for item in tray._build_menu())
 
 
 def test_pipeline_emits_state_callbacks_for_tray_sync() -> None:
@@ -385,7 +484,7 @@ def test_llm_list_available_models_filters_non_text_models() -> None:
                 ]
 
     engine = PromptEnhancementEngine(
-        config=AppConfig(),
+        config=AppConfig(privacy_notice_accepted=True),
         credential_manager=FakeCreds(),  # type: ignore[arg-type]
         client_factory=lambda _k, _t: FakeClient(),  # type: ignore[arg-type]
     )
@@ -518,9 +617,61 @@ def ui_presenter(tmp_path_factory):
     icon = save_app_ico(tmp_path_factory.mktemp("ui") / "presenter.ico")
     presenter = TkStatusPresenter(icon_path=icon)
     try:
+        # Resolve Tk's lazy focus.tcl commands before any dialogs or event
+        # callbacks run. A missing navigation command must fail setup.
+        interp = presenter.root.tk
+        for command in ("tk_focusNext", "tk_focusPrev"):
+            if not interp.call("info", "commands", command):
+                interp.call("auto_load", command)
+            assert interp.call("info", "commands", command), command
         yield presenter
     finally:
         presenter.root.destroy()
+
+
+def test_privacy_setup_needs_both_confirmations(ui_presenter):
+    import customtkinter as ctk
+    from unittest.mock import Mock
+
+    root = ui_presenter.root
+    cfg = AppConfig()
+    creds = Mock()
+    creds.has_api_key.return_value = True
+    results = []
+
+    def descendants(parent):
+        for child in parent.winfo_children():
+            yield child
+            yield from descendants(child)
+
+    def exercise(remaining=40):
+        dialog = root.grab_current()
+        if remaining and (dialog is None or not dialog.winfo_viewable()):
+            root.after(50, exercise, remaining - 1)
+            return
+        try:
+            dialog.update_idletasks()
+            widgets = list(descendants(dialog))
+            consent, eligible = [w for w in widgets if isinstance(w, ctk.CTkCheckBox)]
+            accept = next(w for w in widgets if isinstance(w, ctk.CTkButton)
+                          and w.cget("text") == "Accept & Continue")
+            results.append(all(w.winfo_ismapped() for w in (consent, eligible, accept)))
+            accept.invoke()
+            results.append(cfg.privacy_notice_accepted)
+            consent.select()
+            accept.invoke()
+            results.append(cfg.privacy_notice_accepted)
+            eligible.select()
+            accept.invoke()
+        finally:
+            if dialog.winfo_exists():
+                dialog.destroy()
+
+    root.after(250, exercise)
+    assert ui_presenter.show_first_run_setup(cfg, creds)
+    assert results == [True, False, False]
+    assert cfg.privacy_notice_accepted
+    creds.set_api_key.assert_not_called()
 
 
 def test_shortcut_reference_reflows_without_changing_bindings(tmp_path, ui_presenter):
@@ -598,10 +749,16 @@ def test_context_help_navigation_and_wrapping(ui_presenter):
         root.destroy()
 
 
-def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_presenter) -> None:
+@pytest.mark.parametrize("packaged", [False, True])
+def test_real_tk_ui_surfaces_render_without_widget_errors(
+    tmp_path: Path, ui_presenter, monkeypatch, packaged
+) -> None:
     """Build every real CustomTkinter/Tk UI surface to catch widget attribute errors."""
     from prompt_enhancer.dashboard import DashboardWindow
     from prompt_enhancer.stats import SessionStats
+
+    if packaged:
+        monkeypatch.setattr("prompt_enhancer.dashboard.package_family", lambda: "Local.Test")
 
     class FakeCredMgr:
         def has_api_key(self) -> bool:
@@ -656,6 +813,12 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_pre
         )
         dash._build_window()
         dash._sync_from_config()
+        assert set(dash._pages) == {"model"}
+        dash._select_tab("modes")
+        editor = dash._mode_prompt_box
+        dash._select_tab("model")
+        dash._select_tab("modes")
+        assert dash._mode_prompt_box is editor
         assert "Detailed Mode" in dash._mode_selector.cget("values")
         dash._mode_selector.cget("command")("Detailed Mode")
         assert dash._selected_mode_id == "coding"
@@ -675,6 +838,7 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_pre
         for field, labels in dash._shortcuts.keycaps.items():
             assert all(cap.cget("font").actual("family") == "Consolas" for cap in labels)
             assert "+".join(cap.cget("text").lower() for cap in labels) == getattr(cfg.hotkeys, field)
+        dash._select_tab("hotkeys")
         first = dash._shortcuts.keycaps["general_mode"]
         dash._hk_vars["general_mode"].set("")
         dash._save_hotkeys_settings()
@@ -723,6 +887,7 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_pre
             assert item.detail.winfo_reqwidth() <= item.winfo_width()
             assert item.detail.winfo_rooty() + item.detail.winfo_height() <= dash._feedback_lbl.winfo_rooty()
         assert dash._key_status_lbl.winfo_ismapped()
+        assert ("Windows manages" in dash._shortcut_status_lbl.cget("text")) == packaged
         assert "Privacy Notice" in dash._key_status_lbl.cget("text")
         assert dash.config.to_dict() == before
         assert dash._feedback_lbl.cget("text") == feedback
@@ -738,3 +903,29 @@ def test_real_tk_ui_surfaces_render_without_widget_errors(tmp_path: Path, ui_pre
         dash.destroy()
     finally:
         presenter._destroy_toast()
+
+
+def test_presenter_worker_notifications_preserve_order_and_shutdown():
+    import threading
+    import customtkinter as ctk
+    from prompt_enhancer.ui import TkStatusPresenter
+
+    interval = ctk.AppearanceModeTracker.update_loop_interval
+    presenter = TkStatusPresenter()
+    seen = []
+    main_thread = threading.get_ident()
+
+    def submit():
+        for i in range(50):
+            presenter.schedule_callback(lambda i=i: seen.append((i, threading.get_ident())))
+        presenter.request_shutdown()
+
+    presenter.schedule_callback(lambda: seen.append((-1, threading.get_ident())))
+    worker = threading.Thread(target=submit)
+    presenter.root.after(50, worker.start)
+    presenter.root.after(5000, presenter.root.quit)
+    presenter.run_mainloop()
+    worker.join(timeout=1)
+    assert not worker.is_alive()
+    assert seen == [(i, main_thread) for i in range(-1, 50)]
+    assert ctk.AppearanceModeTracker.update_loop_interval == interval

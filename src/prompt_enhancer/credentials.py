@@ -9,26 +9,35 @@ Security invariants:
 from __future__ import annotations
 
 import logging
-import re
 from typing import Optional
 
 import keyring
 from keyring.backends import Windows as WindowsKeyringBackend
 
+from prompt_enhancer.sensitive import contains_credential
+
 SERVICE_NAME = "WindowsPromptEnhancer"
 ACCOUNT_NAME = "gemini_api_key"
 
 PRIVACY_NOTICE_TEXT = (
-    "Windows Prompt Enhancer sends ONLY the text you explicitly highlight and trigger "
-    "via a configured hotkey to Google's Gemini API over HTTPS using your own API key (BYOK).\n\n"
-    "• No background keystroke logging or passive screen/clipboard monitoring occurs.\n"
-    "• Your API key is stored in Windows Credential Manager (never in plaintext .env files).\n"
-    "• Prompt drafts and refined responses are kept only in memory and are never written to log files.\n\n"
-    "Important: Do not submit passwords, API keys, or confidential data that may not leave your device."
+    "PromptChord privacy notice v3 · Abrar Labib\n"
+    "Use Gemini only for professional or business purposes, age 18+ in a supported region. "
+    "The EEA, Switzerland and UK require paid Gemini API services. Your usage may incur charges.\n\n"
+    "A refinement hotkey sends selected text and mode instructions (including custom prompts) "
+    "to Google over HTTPS using your key. Auto-select is off by default. In supported fields "
+    "of listed apps, it asks each time before selecting and sending the entire field. "
+    "Refreshing models also contacts Google. AI output may replace "
+    "your selection automatically. Check it for mistakes or harmful content.\n\n"
+    "Never submit secrets, personal or confidential information. Google may use unpaid inputs "
+    "and outputs for product improvement and human review. Paid services may retain data for "
+    "safety and legal purposes. Settings and custom instructions are saved locally. Your key "
+    "is stored in Windows Credential Manager. Other apps and clipboard history may retain copies. "
+    "Undo text and manual insertion dialogs expire after 10 minutes.\n\n"
+    "In Safety & system you can withdraw consent, remove the key separately or report AI output. "
+    "Withdrawal stops new requests and clears undo and pending results. It cannot recall data "
+    "already sent. GitHub reports are public. For private help, email support.promptchord@gmail.com."
 )
 
-# Defensive pattern to scrub accidental secret tokens if a third-party library logs them.
-_API_KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z\-_]{20,}")
 
 
 class InsecureCredentialBackendError(RuntimeError):
@@ -40,19 +49,17 @@ class CredentialNotConfiguredError(RuntimeError):
 
 
 class RedactingLogFilter(logging.Filter):
-    """Ensures API keys or raw payloads are never emitted to log streams."""
+    """Mask recognized credentials and omit exception payloads on the app handler."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = _API_KEY_PATTERN.sub("[REDACTED_KEY]", record.msg)
-        if record.args:
-            sanitized = []
-            for arg in record.args if isinstance(record.args, tuple) else (record.args,):
-                if isinstance(arg, str):
-                    sanitized.append(_API_KEY_PATTERN.sub("[REDACTED_KEY]", arg))
-                else:
-                    sanitized.append(arg)
-            record.args = tuple(sanitized)
+        # Check the rendered message so split arguments and mappings cannot bypass masking.
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = "[Invalid log message]"
+        record.msg = "[REDACTED_KEY]" if contains_credential(message) else message
+        record.args = ()
+        record.exc_info = record.exc_text = record.stack_info = None
         return True
 
 

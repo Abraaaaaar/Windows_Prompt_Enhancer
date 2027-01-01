@@ -7,7 +7,7 @@ import pytest
 
 from prompt_enhancer.config import (
     AppConfig, DEFAULT_GENERAL_SYSTEM_PROMPT, ModeDefinition,
-    _PREVIOUS_GENERAL_SYSTEM_PROMPT, load_config, save_config,
+    _PREVIOUS_GENERAL_SYSTEM_PROMPT, _PROMPT_ONLY_GENERAL_SYSTEM_PROMPT, load_config, save_config,
 )
 from prompt_enhancer.llm_client import PromptEnhancementEngine, format_draft_payload
 from prompt_enhancer.pipeline import PipelineState
@@ -15,8 +15,16 @@ from spikes import prompt_benchmark
 from tests.test_phase1_phase2 import _make_pipeline
 
 
+def completed(output):
+    from google.genai import types
+    return types.GenerateContentResponse(candidates=[
+        types.Candidate(finish_reason="STOP", content=types.Content(parts=[types.Part(text=output)]))
+    ])
+
+
 def engine_for(cfg, output):
-    generate = Mock(return_value=SimpleNamespace(text=output))
+    cfg.privacy_notice_accepted = True
+    generate = Mock(return_value=completed(output))
     client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
     creds = Mock()
     creds.require_api_key.return_value = "dummy"
@@ -94,7 +102,7 @@ def test_rejected_reply_preserves_external_copy_and_previous_undo():
 
     def concurrent_copy(**kwargs):
         cb.simulate_external_copy("New user copy")
-        return SimpleNamespace(text="What color would you like?")
+        return completed("What color would you like?")
 
     generate.side_effect = concurrent_copy
     target.copy_responses = ["Change the color"]
@@ -105,9 +113,9 @@ def test_rejected_reply_preserves_external_copy_and_previous_undo():
 
 
 @pytest.mark.parametrize("edited", [True, False])
-def test_exact_migration_only_and_repeat_load(tmp_path, edited):
+@pytest.mark.parametrize("previous", [_PREVIOUS_GENERAL_SYSTEM_PROMPT, _PROMPT_ONLY_GENERAL_SYSTEM_PROMPT])
+def test_exact_migration_only_and_repeat_load(tmp_path, edited, previous):
     cfg = AppConfig()
-    previous = _PREVIOUS_GENERAL_SYSTEM_PROMPT
     custom = previous + "\nAsk for missing details."
     cfg.modes["general"].system_prompt = custom if edited else previous
     cfg.modes["other"] = ModeDefinition("other", "Other", previous)
@@ -125,8 +133,9 @@ def test_custom_and_coding_modes_keep_their_own_contract(mode):
     cfg.modes["general"].system_prompt = "Ask for clarification."
     cfg.modes["other"] = ModeDefinition("other", "Other", DEFAULT_GENERAL_SYSTEM_PROMPT)
     reply = "What color would you like?"
-    engine, _ = engine_for(cfg, reply)
+    engine, generate = engine_for(cfg, reply)
     assert engine.enhance("Change color", mode).refined_text == reply
+    assert "into a polished prompt" in generate.call_args.kwargs["contents"]
 
 
 def test_benchmark_rejects_same_clarification():
@@ -137,3 +146,34 @@ def test_benchmark_rejects_same_clarification():
     request = client.models.generate_content.call_args.kwargs
     assert request["contents"] == format_draft_payload("Change color")
     assert request["config"].system_instruction == DEFAULT_GENERAL_SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("draft, edited", [
+    ("i wake up early. then i go to class.\n\ni study at night.",
+     "I wake up early and go to class.\n\nI study at night."),
+    ("hi sam, i will be late today", "Hi Sam, I'll be late today."),
+    ("Dear Kim,\nthanks for your help.\nAlex", "Dear Kim,\nThank you for your help.\nAlex"),
+    ("rewrite this: i run", "Rewrite the following sentence: I run."),
+])
+def test_general_preserves_form(draft, edited):
+    engine, generate = engine_for(AppConfig(), edited)
+    assert engine.enhance(draft, "general").refined_text == edited
+    request = generate.call_args.kwargs
+    assert "into a polished prompt" not in request["contents"]
+    assert "Keep prose as prose" in request["config"].system_instruction
+    assert draft in request["contents"]
+
+
+@pytest.mark.parametrize("prefix", [
+    "Review and rewrite the following daily routine into a well-structured summary:",
+    "**Please rewrite the following passage:**",
+    "Summarize this daily routine:",
+])
+def test_invented_instruction_never_replaces_writing(prefix):
+    pipeline, cfg, cb, target, _, undo, _ = _make_pipeline()
+    target.copy_responses = ["i wake up at seven. after class i study."]
+    pipeline.llm_engine, generate = engine_for(cfg, prefix + "\nI wake up at seven.")
+    assert pipeline.refine_selection("general").status == "api_error"
+    assert not target.paste_history and undo.record is None
+    assert cb.current_text == "User existing clipboard"
+    generate.assert_called_once()

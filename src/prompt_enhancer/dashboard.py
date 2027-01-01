@@ -19,6 +19,8 @@ import copy
 import re
 import threading
 import tkinter as tk
+import webbrowser
+from tkinter import messagebox
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -32,9 +34,12 @@ from prompt_enhancer.config import (
     SUPPORTED_HOTKEY_BACKENDS,
     SUPPORTED_TOAST_POSITIONS,
     default_modes,
+    save_config,
 )
-from prompt_enhancer.credentials import CredentialManager
+from prompt_enhancer.credentials import CredentialManager, PRIVACY_NOTICE_TEXT
 from prompt_enhancer.model_capabilities import compatible_level, thinking_options
+from prompt_enhancer.package_context import package_family
+from prompt_enhancer.sensitive import contains_credential
 from prompt_enhancer.stats import SessionStats
 from prompt_enhancer.theme import COLORS, PILL_STYLES, RADIUS, SPACING, TYPOGRAPHY, content_family
 from prompt_enhancer.tray import create_main_logo_image
@@ -261,6 +266,7 @@ class DashboardWindow:
         is_desktop_installed: Callable[[], bool],
         on_quit: Callable[[], None],
         icon_path: Optional[Path] = None,
+        on_withdraw: Optional[Callable[[], None]] = None,
     ) -> None:
         self._root = root
         self.config = config
@@ -269,6 +275,7 @@ class DashboardWindow:
         self.session_stats = session_stats
         self._get_pipeline_state = get_pipeline_state
         self._on_apply_config = on_apply_config
+        self._on_withdraw = on_withdraw
         self._on_toggle_pause = on_toggle_pause
         self._on_list_models = on_list_models
         self._on_open_config_file = on_open_config_file
@@ -336,10 +343,12 @@ class DashboardWindow:
         assert self._win is not None
         self._sync_from_config()
         self._win.deiconify()
-        apply_window_icon(self._win, self._icon_path)
+        # _build_window sets the icon once. Withdraw/deiconify retains the native icons.
         self._win.lift()
         self._win.focus_force()
-        self._schedule_refresh()
+        # Sync already refreshed the metrics. Repeated activations share one timer.
+        if self._refresh_job is None:
+            self._refresh_job = self._root.after(1000, self._schedule_refresh)
 
     def hide(self) -> None:
         for item in self._help.values():
@@ -372,7 +381,7 @@ class DashboardWindow:
         ctk.set_default_color_theme("blue")
 
         win = ctk.CTkToplevel(self._root)
-        win.title("Windows Prompt Enhancer")
+        win.title("PromptChord")
         win.geometry("980x668")
         win.minsize(880, 580)
         win.configure(fg_color=COLORS.bg_canvas)
@@ -410,13 +419,13 @@ class DashboardWindow:
         title_col.pack(side="left", fill="x")
         ctk.CTkLabel(
             title_col,
-            text="Prompt Enhancer",
+            text="PromptChord",
             font=_font(15, "bold"),
             text_color=COLORS.text_primary,
         ).pack(anchor="w")
         ctk.CTkLabel(
             title_col,
-            text="v0.1  •  Windows Utility",
+            text="Better prompts. One shortcut.",
             font=_font(TYPOGRAPHY.size_caption),
             text_color=COLORS.text_muted,
         ).pack(anchor="w")
@@ -434,7 +443,7 @@ class DashboardWindow:
         nav_items = [
             ("model", "◈   Model & Stats"),
             ("modes", "≡   Modes & Prompts"),
-            ("hotkeys", "⌘   Hotkeys & Settings"),
+            ("hotkeys", "↔   Hotkeys & Settings"),
             ("safety", "◎   Safety & System"),
         ]
         self._nav_buttons = {}
@@ -568,12 +577,10 @@ class DashboardWindow:
         main_area.grid_rowconfigure(0, weight=1)
         main_area.grid_columnconfigure(0, weight=1)
 
-        self._pages = {
-            "model": self._build_model_page(main_area),
-            "modes": self._build_modes_page(main_area),
-            "hotkeys": self._build_hotkeys_page(main_area),
-            "safety": self._build_safety_page(main_area),
-        }
+        # Build secondary pages on first visit. Keep each page and its edits until
+        # this native window is destroyed.
+        self._main_area = main_area
+        self._pages = {"model": self._build_model_page(main_area)}
 
         # Subtle bottom status strip
         status_bar = ctk.CTkFrame(
@@ -601,6 +608,18 @@ class DashboardWindow:
     def _select_tab(self, tab_id: str) -> None:
         for item in self._help.values():
             item.close()
+        if tab_id not in self._pages:
+            build = {
+                "modes": self._build_modes_page,
+                "hotkeys": self._build_hotkeys_page,
+                "safety": self._build_safety_page,
+            }[tab_id]
+            self._pages[tab_id] = build(self._main_area)
+            if tab_id == "modes":
+                self._refresh_mode_selector()
+        if tab_id == "safety":
+            self._refresh_allowlist_ui()
+            self._refresh_security_labels()
         self._active_tab = tab_id
         for key, frame in self._pages.items():
             if key == tab_id:
@@ -1031,7 +1050,7 @@ class DashboardWindow:
         self._help["hotkeys"] = ContextHelp(
             hk_card, page, "Global shortcuts",
             "Use + between keys, for example ctrl+alt+p. To undo a rewrite, select the rewritten "
-            "text in the original window first.",
+            "text in the original window within 10 minutes. Only the latest rewrite is retained.",
             section=True,
         )
         self._help["hotkeys"].pack(fill="x", padx=SPACING.lg, pady=(SPACING.lg, SPACING.sm))
@@ -1241,7 +1260,7 @@ class DashboardWindow:
 
         ctk.CTkSwitch(
             allow_card,
-            text="Allow Ctrl+A only in listed apps when no text is selected",
+            text="Ask before selecting all in supported fields of listed apps",
             variable=self._auto_select_var,
             command=self._save_allowlist_settings,
             progress_color=COLORS.accent,
@@ -1296,10 +1315,15 @@ class DashboardWindow:
         sys_card = _make_card(page)
         sys_card.pack(fill="x")
 
-        self._help["shortcuts"] = ContextHelp(
-            sys_card, page, "Windows shortcuts",
+        packaged = bool(package_family())
+        shortcut_help = (
+            "Open the app from Start after quitting. The activation hotkey works while the app is running."
+            if packaged else
             "The Start menu and desktop shortcuts launch the app or bring it to the front. Removing "
-            "shortcuts keeps the app and its settings.",
+            "shortcuts keeps the app and its settings."
+        )
+        self._help["shortcuts"] = ContextHelp(
+            sys_card, page, "Windows shortcuts", shortcut_help,
             section=True,
         )
         self._help["shortcuts"].pack(fill="x", padx=SPACING.lg, pady=(SPACING.lg, 2))
@@ -1314,31 +1338,32 @@ class DashboardWindow:
 
         sys_row = ctk.CTkFrame(sys_card, fg_color="transparent")
         sys_row.pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.lg))
-        ctk.CTkButton(
-            sys_row,
-            text="Install Start Menu + Desktop",
-            height=34,
-            corner_radius=RADIUS.sm,
-            fg_color=COLORS.accent,
-            hover_color=COLORS.accent_hover,
-            text_color=COLORS.accent_text,
-            font=_font(TYPOGRAPHY.size_label, "bold"),
-            command=lambda: self._handle_shortcut_action(install=True),
-        ).pack(side="left", padx=(0, SPACING.sm))
+        if not packaged:
+            ctk.CTkButton(
+                sys_row,
+                text="Install Start Menu + Desktop",
+                height=34,
+                corner_radius=RADIUS.sm,
+                fg_color=COLORS.accent,
+                hover_color=COLORS.accent_hover,
+                text_color=COLORS.accent_text,
+                font=_font(TYPOGRAPHY.size_label, "bold"),
+                command=lambda: self._handle_shortcut_action(install=True),
+            ).pack(side="left", padx=(0, SPACING.sm))
 
-        ctk.CTkButton(
-            sys_row,
-            text="Remove Shortcuts",
-            height=34,
-            corner_radius=RADIUS.sm,
-            fg_color=COLORS.btn_secondary,
-            hover_color=COLORS.btn_secondary_hover,
-            border_width=1,
-            border_color=COLORS.border_default,
-            text_color=COLORS.text_secondary,
-            font=_font(TYPOGRAPHY.size_label),
-            command=lambda: self._handle_shortcut_action(install=False),
-        ).pack(side="left", padx=(0, SPACING.sm))
+            ctk.CTkButton(
+                sys_row,
+                text="Remove Shortcuts",
+                height=34,
+                corner_radius=RADIUS.sm,
+                fg_color=COLORS.btn_secondary,
+                hover_color=COLORS.btn_secondary_hover,
+                border_width=1,
+                border_color=COLORS.border_default,
+                text_color=COLORS.text_secondary,
+                font=_font(TYPOGRAPHY.size_label),
+                command=lambda: self._handle_shortcut_action(install=False),
+            ).pack(side="left", padx=(0, SPACING.sm))
 
         ctk.CTkButton(
             sys_row,
@@ -1353,6 +1378,26 @@ class DashboardWindow:
             font=_font(TYPOGRAPHY.size_label),
             command=self._on_open_config_file,
         ).pack(side="right")
+
+        privacy = _make_card(page)
+        privacy.pack(fill="x", pady=(SPACING.md, 0))
+        ctk.CTkLabel(
+            privacy, text="Privacy and AI output", text_color=COLORS.text_primary,
+            font=_content_font(TYPOGRAPHY.size_section),
+        ).pack(anchor="w", padx=SPACING.lg, pady=SPACING.sm)
+        actions = ctk.CTkFrame(privacy, fg_color="transparent")
+        actions.pack(fill="x", padx=SPACING.lg, pady=(0, SPACING.md))
+        for label, action in (
+            ("Privacy notice", lambda: messagebox.showinfo(
+                "Gemini privacy notice", PRIVACY_NOTICE_TEXT, parent=self._win)),
+            ("Withdraw consent", self._withdraw_consent),
+            ("Report AI output", self._report_ai_output),
+        ):
+            ctk.CTkButton(
+                actions, text=label, command=action, width=130, height=34,
+                fg_color=COLORS.btn_secondary, hover_color=COLORS.btn_secondary_hover,
+                text_color=COLORS.text_primary, font=_content_font(TYPOGRAPHY.size_label),
+            ).pack(side="left", padx=(0, SPACING.sm))
 
         return page
 
@@ -1382,8 +1427,10 @@ class DashboardWindow:
         self._auto_select_var.set(self.config.auto_select_enabled)
 
         self._refresh_mode_selector()
-        self._refresh_allowlist_ui()
-        self._refresh_security_labels()
+        # Avoid rebuilding hidden rows and querying Vault and shortcuts on reopen.
+        if self._active_tab == "safety":
+            self._refresh_allowlist_ui()
+            self._refresh_security_labels()
         self._refresh_live_metrics()
 
     def _refresh_live_metrics(self) -> None:
@@ -1419,6 +1466,7 @@ class DashboardWindow:
             self._stat_labels["cost"].configure(text=f"${snap.estimated_cost_usd:.4f}")
 
     def _schedule_refresh(self) -> None:
+        self._refresh_job = None
         if self._win is None or not self._win.winfo_exists() or self._win.state() == "withdrawn":
             return
         self._refresh_live_metrics()
@@ -1448,8 +1496,8 @@ class DashboardWindow:
                     self._set_feedback(f"Loaded {len(models)} models from your Gemini API key.", COLORS.success)
 
                 self._root.after(0, _apply)
-            except Exception as exc:
-                message = f"Model refresh failed: {exc}"
+            except Exception:
+                message = "Model refresh failed. Check privacy consent, key and connection."
                 self._root.after(0, lambda: self._set_feedback(message, COLORS.error))
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -1535,7 +1583,11 @@ class DashboardWindow:
             self._delete_mode_btn.configure(state="disabled" if is_builtin else "normal")
 
     def _create_custom_mode(self) -> None:
-        raw_id = self._new_mode_id_var.get().strip().lower()
+        entered_id = self._new_mode_id_var.get().strip()
+        if contains_credential(entered_id):
+            self._set_feedback("Remove credentials from the mode ID.", COLORS.error)
+            return
+        raw_id = entered_id.lower()
         clean_id = re.sub(r"[^a-z0-9_-]+", "_", raw_id).strip("_")
         if not clean_id:
             self._set_feedback("Enter a valid custom mode ID (letters/numbers).", COLORS.warning)
@@ -1554,7 +1606,11 @@ class DashboardWindow:
             ),
             hotkey=None,
         )
-        self._on_apply_config(new_cfg)
+        try:
+            self._on_apply_config(new_cfg)
+        except ValueError:
+            self._set_feedback("Check the mode ID for credentials and verify vault access.", COLORS.error)
+            return
         self.config = new_cfg
         self._new_mode_id_var.set("")
         self._selected_mode_id = clean_id
@@ -1650,11 +1706,54 @@ class DashboardWindow:
                 text_color=COLORS.success if has_key else COLORS.warning,
             )
         if self._shortcut_status_lbl is not None and self._shortcut_status_lbl.winfo_exists():
+            if package_family():
+                self._shortcut_status_lbl.configure(text="Windows manages the Start menu entry.")
+                return
             sm = "Installed" if self._is_start_menu_installed() else "Not installed"
             dk = "Installed" if self._is_desktop_installed() else "Not installed"
             self._shortcut_status_lbl.configure(
                 text=f"Start Menu ({self.config.hotkeys.activate_app}): {sm}   •   Desktop Icon: {dk}"
             )
+
+    def _withdraw_consent(self) -> None:
+        if not messagebox.askokcancel(
+            "Withdraw consent?",
+            "Stop Gemini requests and clear undo and pending results? Already sent data cannot be recalled. Your key stays "
+            "in Windows Credential Manager until you remove it. Restart to review consent again.",
+            parent=self._win,
+        ):
+            return
+        # Shared by the dashboard, pipeline and engine. Disable even if persistence fails.
+        self.config.privacy_notice_accepted = False
+        if self._on_withdraw:
+            self._on_withdraw()
+        self._refresh_security_labels()
+        try:
+            save_config(self.config, self.config_path)
+        except (OSError, ValueError):
+            self._set_feedback("Sharing off for this session only. Could not save settings.", COLORS.error)
+            return
+        self._set_feedback("Gemini sharing off. Restart to review consent.", COLORS.info)
+
+    def _report_ai_output(self) -> None:
+        if messagebox.askokcancel(
+            "Open a public GitHub issue?",
+            "Anyone can read public reports and see your GitHub identity. "
+            "For a private report, cancel and email support.promptchord@gmail.com.\n\n"
+            "For either option, describe the problem in general terms only. "
+            "Do not include prompts, responses, screenshots, keys or personal information. "
+            "No app data is attached. You decide whether to submit the issue on GitHub.",
+            parent=self._win,
+        ):
+            try:
+                opened = webbrowser.open(
+                    "https://github.com/Abraaaaaar/Windows_Prompt_Enhancer/issues/new?title=AI%20output%20report"
+                )
+            except (OSError, webbrowser.Error):
+                opened = False
+            if not opened:
+                self._set_feedback("Browser unavailable. Email support.promptchord@gmail.com without sensitive details.",
+                                   COLORS.warning)
 
     def _save_api_key(self) -> None:
         key = self._new_key_var.get().strip()
@@ -1666,8 +1765,8 @@ class DashboardWindow:
             self._new_key_var.set("")
             self._refresh_security_labels()
             self._set_feedback("Saved Gemini API key in Windows Credential Manager.", COLORS.success)
-        except Exception as exc:
-            self._set_feedback(f"Could not save key: {exc}", COLORS.error)
+        except Exception:
+            self._set_feedback("Could not save key. Check Windows Credential Manager.", COLORS.error)
 
     def _delete_api_key(self) -> None:
         try:
@@ -1677,8 +1776,8 @@ class DashboardWindow:
                 "Removed API key from Windows Credential Manager." if removed else "No stored API key.",
                 COLORS.info,
             )
-        except Exception as exc:
-            self._set_feedback(f"Could not remove key: {exc}", COLORS.error)
+        except Exception:
+            self._set_feedback("Could not remove key. Check Windows Credential Manager.", COLORS.error)
 
     def _refresh_allowlist_ui(self) -> None:
         if self._allowlist_frame is None or not self._allowlist_frame.winfo_exists():

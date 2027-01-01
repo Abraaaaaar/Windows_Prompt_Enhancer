@@ -1,4 +1,4 @@
-"""PyInstaller frozen-executable entrypoint for Windows Prompt Enhancer."""
+"""PyInstaller frozen-executable entrypoint for PromptChord."""
 
 from prompt_enhancer.app import main
 

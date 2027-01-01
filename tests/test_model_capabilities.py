@@ -1,6 +1,8 @@
 """Offline model, configuration and error recovery regression tests."""
 import json
-from types import SimpleNamespace
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -11,7 +13,7 @@ from prompt_enhancer.llm_client import build_thinking_config, request_options
 from prompt_enhancer.model_capabilities import compatible_level, thinking_options
 from prompt_enhancer.pipeline import PipelineState
 from spikes import prompt_benchmark as benchmark
-from tests.test_general_mode import engine_for
+from tests.test_general_mode import completed, engine_for
 from tests.test_phase1_phase2 import _make_pipeline
 
 FLASH = "gemini-3.8-flash"
@@ -89,10 +91,10 @@ def test_hot_reload_during_retry_keeps_validated_pair(monkeypatch):
     engine, generate = engine_for(AppConfig(), "")
     generate.side_effect = [
         errors.APIError(503, {"message": "busy"}),
-        SimpleNamespace(text="Rewrite the draft."),
+        completed("Rewrite the draft."),
     ]
     def reload_config(_delay):
-        engine.config = AppConfig(model=FLASH, thinking_level="low")
+        engine.config = AppConfig(model=FLASH, thinking_level="low", privacy_notice_accepted=True)
 
     monkeypatch.setattr("prompt_enhancer.llm_client.time.sleep", reload_config)
     assert engine.enhance("draft", "general").model == LITE
@@ -129,3 +131,21 @@ def test_benchmark_stops_batch_after_quota(monkeypatch, tmp_path):
     )
     assert result == 1
     client.models.generate_content.assert_called_once()
+
+
+def test_application_import_does_not_initialize_gemini():
+    # The parent test runner already imports the SDK during collection.
+    src = Path(__file__).resolve().parents[1] / "src"
+    subprocess.run(
+        [sys.executable, "-I", "-B", "-c", '''
+import sys
+sys.path.insert(0, sys.argv[1])
+from prompt_enhancer import app
+assert 'google.genai' not in sys.modules
+from prompt_enhancer.llm_client import build_thinking_config
+assert build_thinking_config('future-model', 'default') is None
+assert 'google.genai' not in sys.modules
+assert build_thinking_config('gemini-3.5-flash-lite', 'minimal').thinking_level.value == 'MINIMAL'
+''', str(src)],
+        check=True, timeout=30,
+    )

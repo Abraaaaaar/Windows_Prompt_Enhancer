@@ -16,7 +16,9 @@ import ctypes
 import logging
 from pathlib import Path
 import queue
+import threading
 import tkinter as tk
+import webbrowser
 from typing import Callable, Optional, Protocol
 
 import customtkinter as ctk
@@ -70,6 +72,8 @@ class StatusPresenter(Protocol):
     def hide_toast(self) -> None: ...
 
     def show_fallback_dialog(self, reason: str, refined_text: str) -> None: ...
+
+    def confirm_auto_select(self, app: str, length: int, closing: threading.Event) -> bool: ...
 
     def request_shutdown(self) -> None: ...
 
@@ -160,7 +164,14 @@ class TkStatusPresenter:
         set_process_app_user_model_id()
         self.toast_position = toast_position
         self._on_copy_fallback = on_copy_fallback
+        self._withdrawn = threading.Event()
+        self._fallback_lock = threading.Lock()
+        self._pending_fallback = None
+        self._fallback_window = None
         self._icon_path = icon_path
+        self._ui_thread = threading.get_ident()
+        self._pending = threading.Event()
+        self._draining = False
         self._queue: "queue.Queue[tuple[str, tuple]]" = queue.Queue()
         try:
             ctk.set_appearance_mode("dark")
@@ -169,7 +180,7 @@ class TkStatusPresenter:
         except Exception:
             self._root = tk.Tk()
         self._root.withdraw()
-        self._root.title("Windows Prompt Enhancer")
+        self._root.title("PromptChord")
         apply_window_icon(self._root, self._icon_path, is_root=True)
 
         self._toast_win: Optional[tk.Toplevel] = None
@@ -178,6 +189,8 @@ class TkStatusPresenter:
         self._toast_anim_id: Optional[str] = None
         self._toast_pulse_id: Optional[str] = None
         self._stopped = False
+        self._exit_requested = threading.Event()
+        self._setup_dialog = None
 
     @property
     def root(self) -> tk.Tk:
@@ -201,15 +214,17 @@ class TkStatusPresenter:
         accepted = {"ok": False}
 
         dialog = ctk.CTkToplevel(self._root)
-        dialog.title("Windows Prompt Enhancer — Setup & Privacy")
-        dialog.geometry("580x540")
-        dialog.resizable(False, False)
+        dialog.title("PromptChord — Setup & Privacy")
+        dialog.geometry("640x590")
+        dialog.resizable(True, True)
         dialog.configure(fg_color=COLORS.bg_canvas)
         dialog.attributes("-topmost", True)
         apply_window_icon(dialog, self._icon_path, dialog=True)
 
         container = ctk.CTkFrame(dialog, fg_color="transparent")
         container.pack(fill="both", expand=True, padx=SPACING.xxl, pady=SPACING.xl)
+        btn_row = ctk.CTkFrame(container, fg_color="transparent")
+        btn_row.pack(fill="x", side="bottom", pady=(SPACING.xs, 0))
 
         # Header badge + title
         badge = ctk.CTkLabel(
@@ -226,17 +241,21 @@ class TkStatusPresenter:
 
         ctk.CTkLabel(
             container,
-            text="Welcome to Windows Prompt Enhancer",
+            text="Welcome to PromptChord",
             font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_page_title, weight="bold"),
             text_color=COLORS.text_primary,
         ).pack(anchor="w", pady=(0, SPACING.xs))
 
-        ctk.CTkLabel(
-            container,
-            text="Review external API transmission details and store your Gemini key securely.",
-            font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_label),
-            text_color=COLORS.text_muted,
-        ).pack(anchor="w", pady=(0, SPACING.lg))
+        links = ctk.CTkFrame(container, fg_color="transparent")
+        links.pack(anchor="w", pady=(0, SPACING.sm))
+        for label, url in (
+            ("Gemini API terms", "https://ai.google.dev/gemini-api/terms"),
+            ("Supported regions", "https://ai.google.dev/gemini-api/docs/available-regions"),
+        ):
+            ctk.CTkButton(
+                links, text=label, command=lambda link=url: webbrowser.open(link),
+                fg_color=COLORS.btn_secondary, text_color=COLORS.text_primary,
+            ).pack(side="left", padx=(0, SPACING.sm))
 
         # Privacy card with 1px hairline border
         notice_card = ctk.CTkFrame(
@@ -266,7 +285,7 @@ class TkStatusPresenter:
         consent_var = tk.BooleanVar(value=config.privacy_notice_accepted)
         ctk.CTkCheckBox(
             container,
-            text="I understand explicitly selected text is sent to Google's Gemini API.",
+            text="I consent to the described data sharing with Google Gemini.",
             variable=consent_var,
             font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_label, weight="bold"),
             text_color=COLORS.text_primary,
@@ -275,6 +294,14 @@ class TkStatusPresenter:
             border_color=COLORS.border_strong,
             checkmark_color=COLORS.accent_text,
         ).pack(anchor="w", pady=(SPACING.xs, SPACING.lg))
+
+        eligible = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            container, variable=eligible,
+            text="I’m 18+, using Gemini for work in an eligible region with the required plan.",
+            font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_label),
+            text_color=COLORS.text_primary,
+        ).pack(anchor="w", pady=(0, SPACING.sm))
 
         # Credential section
         key_card = ctk.CTkFrame(
@@ -321,21 +348,21 @@ class TkStatusPresenter:
         )
         error_label.pack(anchor="w", pady=(0, SPACING.sm))
 
-        btn_row = ctk.CTkFrame(container, fg_color="transparent")
-        btn_row.pack(fill="x", side="bottom", pady=(SPACING.xs, 0))
-
         def on_save() -> None:
             if not consent_var.get():
                 error_label.configure(
                     text="Please confirm the privacy disclosure before continuing."
                 )
                 return
+            if not eligible.get():
+                error_label.configure(text="Confirm age, professional use, region and plan eligibility.")
+                return
             entered = key_var.get().strip()
             if entered:
                 try:
                     credential_manager.set_api_key(entered)
-                except Exception as exc:
-                    error_label.configure(text=f"Could not save key: {exc}")
+                except Exception:
+                    error_label.configure(text="Could not save key. Check Windows Credential Manager.")
                     return
             elif not credential_manager.has_api_key():
                 error_label.configure(
@@ -343,6 +370,9 @@ class TkStatusPresenter:
                 )
                 return
 
+            if self._withdrawn.is_set():
+                dialog.destroy()
+                return
             config.privacy_notice_accepted = True
             accepted["ok"] = True
             dialog.destroy()
@@ -381,18 +411,117 @@ class TkStatusPresenter:
         ).pack(side="right", padx=(0, SPACING.sm))
 
         dialog.grab_set()
-        self._root.wait_window(dialog)
+        self._setup_dialog = dialog
+        try:
+            self._root.wait_window(dialog)
+        finally:
+            self._setup_dialog = None
         return accepted["ok"]
+
+    def _enqueue(self, item: tuple[str, tuple]) -> None:
+        if not self._stopped:
+            self._queue.put(item)
+            if threading.get_ident() == self._ui_thread:
+                self._root.after_idle(self._drain_queue)
+            else:
+                self._pending.set()
+
+    def _notify_tk(self) -> None:
+        # Keep Tk calls out of hotkey and pipeline threads. A worker holding
+        # a pipeline lock must never block waiting for the Tk thread.
+        while self._pending.wait():
+            self._pending.clear()
+            if self._stopped:
+                return
+            try:
+                self._root.event_generate("<<PromptChordPending>>", when="tail")
+            except (RuntimeError, tk.TclError):
+                # Re-enter the wait loop if Tk was temporarily unavailable.
+                # The watchdog drains any missed notification on the UI thread.
+                if self._stopped:
+                    return
 
     # Thread-safe external API (safe to call from hotkey/worker threads)
     def show_toast(self, message: str, level: str = "info", duration_ms: int = 2400) -> None:
-        self._queue.put(("toast", (message, level, duration_ms)))
+        self._enqueue(("toast", (message, level, duration_ms)))
 
     def hide_toast(self) -> None:
-        self._queue.put(("hide_toast", ()))
+        self._enqueue(("hide_toast", ()))
 
     def show_fallback_dialog(self, reason: str, refined_text: str) -> None:
-        self._queue.put(("fallback", (reason, refined_text)))
+        with self._fallback_lock:
+            if self._withdrawn.is_set() or self._exit_requested.is_set():
+                return
+            self._pending_fallback = (reason, refined_text)
+        self._enqueue(("fallback", ()))
+
+    def withdraw_consent(self) -> None:
+        """Called on the Tk thread. A restart is required to opt back in."""
+        self._withdrawn.set()
+        with self._fallback_lock:
+            self._pending_fallback = None
+        self._close_fallback()
+
+    def _close_fallback(self) -> None:
+        win, self._fallback_window = self._fallback_window, None
+        if win is not None and win.winfo_exists():
+            win.destroy()
+
+    def _show_pending_fallback(self) -> None:
+        with self._fallback_lock:
+            pending, self._pending_fallback = self._pending_fallback, None
+        if pending and not self._withdrawn.is_set() and not self._exit_requested.is_set():
+            self._render_fallback_dialog(*pending)
+
+    def confirm_auto_select(self, app: str, length: int, closing: threading.Event) -> bool:
+        """Ask on Tk's thread. Never block the event loop or outlive shutdown."""
+        done = threading.Event()
+        approved = False
+
+        def ask():
+            if done.is_set() or closing.is_set() or self._withdrawn.is_set():
+                return
+            dialog = tk.Toplevel(self._root, bg="#17171b")
+            dialog.title("PromptChord")
+            dialog.attributes("-topmost", True)
+            dialog.resizable(False, False)
+            tk.Label(dialog, text=f"Send the entire field to Gemini?\n{app} · {length:,} characters",
+                     font=("Segoe UI", 13, "bold"), bg="#17171b", fg="white",
+                     justify="left", wraplength=420).pack(padx=24, pady=(22, 10), anchor="w")
+            tk.Label(dialog, text="This may include the whole document. Cancel if it contains\n"
+                     "private information or select a smaller passage manually.",
+                     font=("Segoe UI", 10), bg="#17171b", fg="#ddd", justify="left").pack(padx=24)
+
+            def finish(allow=False):
+                nonlocal approved
+                dialog.destroy()
+                approved = allow
+                done.set()
+
+            def poll():
+                if done.is_set() or closing.is_set() or self._withdrawn.is_set():
+                    finish()
+                else:
+                    dialog.after(100, poll)
+
+            dialog.protocol("WM_DELETE_WINDOW", finish)
+            dialog.bind("<Escape>", lambda _: finish())
+            tk.Button(dialog, text="Send entire field", command=lambda: finish(True)).pack(
+                side="right", padx=(8, 24), pady=20)
+            cancel = tk.Button(dialog, text="Cancel", command=finish, default="active")
+            cancel.pack(side="right")
+            cancel.bind("<Return>", lambda _: finish())
+            cancel.focus_set()
+            poll()
+
+        self.schedule_callback(ask)
+        for _ in range(300):
+            if closing.is_set() or self._withdrawn.is_set():
+                break
+            if done.wait(0.1):
+                return approved and not closing.is_set() and not self._withdrawn.is_set()
+        done.set()
+        return False
 
     def schedule_setup_dialog(
         self,
@@ -401,14 +530,15 @@ class TkStatusPresenter:
         on_saved: Optional[Callable[[], None]] = None,
     ) -> None:
         """Open the privacy/API-key setup dialog safely from a background thread (e.g. tray menu)."""
-        self._queue.put(("setup", (config, credential_manager, on_saved)))
+        self._enqueue(("setup", (config, credential_manager, on_saved)))
 
     def schedule_callback(self, fn: Callable[[], None]) -> None:
         """Schedule an arbitrary UI callback safely onto the main Tk thread."""
-        self._queue.put(("callback", (fn,)))
+        self._enqueue(("callback", (fn,)))
 
     def request_shutdown(self) -> None:
-        self._queue.put(("shutdown", ()))
+        self._exit_requested.set()
+        self._enqueue(("shutdown", ()))
 
     def _compute_toast_xy(self, width: int, height: int) -> tuple[int, int]:
         screen_w = self._root.winfo_screenwidth()
@@ -562,8 +692,12 @@ class TkStatusPresenter:
             self._toast_win = None
 
     def _render_fallback_dialog(self, reason: str, refined_text: str) -> None:
+        self._close_fallback()
         self._destroy_toast()
         win = ctk.CTkToplevel(self._root)
+        self._fallback_window = win
+        win.protocol("WM_DELETE_WINDOW", self._close_fallback)
+        win.after(600_000, self._close_fallback)
         win.title("Refined Prompt — Manual Insertion")
         win.geometry("660x480")
         win.minsize(520, 380)
@@ -628,7 +762,7 @@ class TkStatusPresenter:
 
         status_lbl = ctk.CTkLabel(
             footer,
-            text="Copy the refined prompt and paste it manually when ready.",
+            text="Copy manually within 10 minutes.",
             font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_caption),
             text_color=COLORS.text_muted,
         )
@@ -637,6 +771,8 @@ class TkStatusPresenter:
         copy_btn_ref: dict[str, Optional[ctk.CTkButton]] = {"btn": None}
 
         def copy_and_confirm() -> None:
+            if self._withdrawn.is_set() or self._exit_requested.is_set():
+                return
             content = text_area.get("1.0", "end-1c")
             if self._on_copy_fallback is not None:
                 self._on_copy_fallback(content)
@@ -651,7 +787,7 @@ class TkStatusPresenter:
         ctk.CTkButton(
             footer,
             text="Close",
-            command=win.destroy,
+            command=self._close_fallback,
             width=88,
             height=34,
             corner_radius=RADIUS.sm,
@@ -677,9 +813,15 @@ class TkStatusPresenter:
         copy_btn.pack(side="right")
         copy_btn_ref["btn"] = copy_btn
 
-    def _poll_queue(self) -> None:
-        if self._stopped:
+    def _drain_queue(self, _event=None) -> None:
+        # Nested Tk loops (for example setup dialogs) must not reorder work.
+        if self._exit_requested.is_set() and self._setup_dialog is not None:
+            # Release a nested wait_window so the outer drain can finish.
+            self._setup_dialog.destroy()
+            self._setup_dialog = None
+        if self._stopped or self._draining:
             return
+        self._draining = True
         try:
             while True:
                 action, args = self._queue.get_nowait()
@@ -689,8 +831,11 @@ class TkStatusPresenter:
                     elif action == "hide_toast":
                         self._destroy_toast()
                     elif action == "fallback":
-                        self._render_fallback_dialog(*args)
+                        self._show_pending_fallback()
                     elif action == "setup":
+                        if self._withdrawn.is_set():
+                            self.show_toast("Restart PromptChord to review consent.", level="info")
+                            continue
                         cfg, cred_mgr, on_saved = args
                         if self.show_first_run_setup(cfg, cred_mgr, force_show=True) and on_saved:
                             on_saved()
@@ -698,6 +843,7 @@ class TkStatusPresenter:
                         (fn,) = args
                         fn()
                     elif action == "shutdown":
+                        self.withdraw_consent()
                         self._stopped = True
                         self._destroy_toast()
                         self._root.quit()
@@ -706,16 +852,42 @@ class TkStatusPresenter:
                     logger.exception("Unhandled error in UI queue action '%s'", action)
         except queue.Empty:
             pass
-        self._root.after(40, self._poll_queue)
+        finally:
+            self._draining = False
+
+    def _check_pending(self) -> None:
+        # Low-frequency fallback for Tk builds without cross-thread events.
+        if not self._stopped:
+            self._drain_queue()
+            if not self._stopped:
+                self._root.after(1000, self._check_pending)
 
     def run_mainloop(self) -> None:
-        self._root.after(40, self._poll_queue)
+        self._root.bind("<<PromptChordPending>>", self._drain_queue, add="+")
+        # PromptChord fixes the appearance to dark. Leave DPI tracking alone.
+        tracker = getattr(ctk, "AppearanceModeTracker", None)
+        interval = getattr(tracker, "update_loop_interval", None)
+        if interval is not None:
+            tracker.update_loop_interval = 1000
         try:
-            self._root.mainloop()
+            notifier = threading.Thread(target=self._notify_tk, daemon=True, name="TkWake")
+            # CTk can pump events before entering Tcl's main loop. Drain
+            # startup work locally before allowing cross-thread notifications.
+            def start_notifications() -> None:
+                self._pending.clear()
+                self._check_pending()
+                if not self._stopped:
+                    notifier.start()
+
+            self._root.after(0, start_notifications)
+            # The root is permanently withdrawn. CTk's titlebar initialization
+            # pumps callbacks before mainloop starts, losing an early quit().
+            # Enter Tcl directly and let the visible CTk toplevels style themselves.
+            tk.Tk.mainloop(self._root)
         finally:
+            if interval is not None:
+                tracker.update_loop_interval = interval
             self._stopped = True
+            self._pending.set()
             self._destroy_toast()
-            try:
-                self._root.destroy()
-            except Exception:
-                pass
+            self._root.destroy()
