@@ -50,13 +50,19 @@ function Assert-HostedTestJob {
     }
 }
 
+function Invoke-PackageWack([string]$FullName) {
+    Assert-HostedTestJob
+    & ./build/ci/Scripts/python.exe -I -B "$PSScriptRoot\ci_wack.py" $FullName
+    if ($LASTEXITCODE -ne 0) { throw 'WACK did not pass. See the sanitized report.' }
+}
+
 function Test-ProvisionalPackage([string]$PackagePath) {
     $ErrorActionPreference = 'Stop'
     Assert-HostedTestJob
     $name = 'Local.WindowsPromptEnhancer'
     $publisher = 'CN=Local Packaging Test'
     $report = 'build/msix-lifecycle.txt'
-    $results = [ordered]@{ Installation = 'not run'; Activation = 'not run'; Removal = 'not run' }
+    $results = [ordered]@{ Installation = 'not run'; Activation = 'not run'; WACK = 'not run'; Removal = 'not run' }
     $attempted = $false
     $stage = 'Installation'
     try {
@@ -87,6 +93,9 @@ function Test-ProvisionalPackage([string]$PackagePath) {
             throw 'First-run settings failed privacy checks.'
         }
         $results.Activation = 'passed (AUMID and fresh private defaults)'
+        $stage = 'WACK'
+        Invoke-PackageWack $pkg.PackageFullName
+        $results.WACK = 'passed'
     } catch {
         $results[$stage] = 'failed'
         throw

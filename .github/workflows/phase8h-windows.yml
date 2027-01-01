@@ -17,7 +17,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        startsWith(github.event.head_commit.message, '[phase8h] '))
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 50
     defaults:
       run:
         shell: pwsh
@@ -35,7 +35,7 @@ jobs:
           python-version: '3.13.13'
           architecture: x64
 
-      - name: Check Windows App Certification Kit availability only
+      - name: Locate Windows App Certification Kit
         id: wack
         run: |
           $kit = Get-Command appcert.exe -CommandType Application -ErrorAction SilentlyContinue |
@@ -48,9 +48,18 @@ jobs:
               Get-ChildItem -LiteralPath $_ -Filter appcert.exe -File -Recurse -ErrorAction Stop
             } | Select-Object -First 1 -ExpandProperty FullName
           }
-          $status = if ($kit) { "found (version $((Get-Item -LiteralPath $kit).VersionInfo.FileVersion))" } else { 'not found in PATH or Windows Kits' }
+          $status = 'not found'
+          if ($kit) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $kit
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,') {
+              throw 'Could not authenticate the Microsoft WACK executable.'
+            }
+            $version = (Get-Item -LiteralPath $kit).VersionInfo.FileVersionRaw
+            $status = "found (version $version)"
+            "PHASE8H_APPCERT=$kit" >> $env:GITHUB_ENV
+          }
           "availability=$status" >> $env:GITHUB_OUTPUT
-          Write-Host "WACK $status. No certification tests started."
+          Write-Host "WACK $status"
 
       - name: Install locked wheels in a clean environment
         id: lock
@@ -89,9 +98,9 @@ jobs:
         shell: powershell
         run: ./tests/test-msix-lifecycle.ps1
 
-      - name: Test sign, install, activate and remove the provisional MSIX
+      - name: Test sign, install, activate, run WACK and remove the provisional MSIX
         id: sign
-        timeout-minutes: 6
+        timeout-minutes: 24
         shell: powershell
         env:
           PHASE8H_RUNNER: ${{ runner.environment }}
@@ -126,8 +135,8 @@ jobs:
             "- Release environment $env:LOCK_RESULT"
             "- Regression suite $env:TEST_RESULT"
             "- Build and package integrity $env:BUILD_RESULT"
-            "- Signing and package lifecycle $env:SIGN_RESULT"
-            "- WACK $env:WACK_RESULT (availability only)"
+            "- Signing, package lifecycle and WACK step $env:SIGN_RESULT"
+            "- WACK tool $env:WACK_RESULT"
             "- Frozen CLI smoke tests $env:SMOKE_RESULT"
             'Provisional identity only. Interactive acceptance and Store certification remain pending.'
           )
@@ -139,6 +148,13 @@ jobs:
             if (Test-Path $path) { $report += "- $path SHA256 $((Get-FileHash $path).Hash)" }
           }
           if (Test-Path build/test-signatures.txt) { $report += Get-Content build/test-signatures.txt }
+          if (Test-Path build/wack-summary.md) {
+            $wack = Get-Content build/wack-summary.md
+            $wack | ForEach-Object { Write-Host $_ }
+            $report += $wack
+          } else {
+            $report += '- WACK results unavailable. No pass established.'
+          }
           if (Test-Path build/msix-lifecycle.txt) {
             $results = Get-Content build/msix-lifecycle.txt
             $results | ForEach-Object { Write-Host $_ }

@@ -25,6 +25,11 @@ function Start-PackagedProbe($ApplicationId) {
     if ($case -eq 'blocked') { throw 'Simulated activation failure' }
     $state.activated = $true
 }
+function Invoke-PackageWack($FullName) {
+    if (!$state.activated -or $FullName -cne 'fixture_full' -or !$state.installed) { throw 'Unexpected WACK target' }
+    $state.wack = $true
+    if ($case -eq 'wackerror') { throw 'Simulated WACK failure' }
+}
 function Test-Path($LiteralPath) {
     if ($LiteralPath -notlike '*\Packages\fixture_family\LocalState\config.json') { throw 'Unexpected state path' }
     return $case -eq 'stale'
@@ -44,7 +49,7 @@ $fixture = [pscustomobject]@{
     PackageFullName='fixture_full'; PackageFamilyName='fixture_family'
     Version='1.0.0.0'; Architecture='X64'; Status='Ok'
 }
-foreach ($case in 'success','existing','partial','blocked','stale','missing','consent','stuck','foreign') {
+foreach ($case in 'success','existing','partial','blocked','stale','missing','consent','wackerror','stuck','foreign') {
     $state = @{installed=($case -eq 'existing'); removed=$false; activated=$false; report=''}
     if ($case -eq 'foreign') { $fixture.Publisher = 'CN=Unexpected' }
     $failed = $false
@@ -52,10 +57,12 @@ foreach ($case in 'success','existing','partial','blocked','stale','missing','co
     $stage = switch ($case) {
         'success' { 'Removal passed' }
         'stuck' { 'Removal failed' }
+        'wackerror' { 'WACK failed' }
         { $_ -in 'existing','partial','foreign' } { 'Installation failed' }
         default { 'Activation failed' }
     }
     if ($failed -ne ($case -ne 'success') -or $state.report -notmatch $stage -or
+        [bool]$state.wack -ne ($case -in 'success','wackerror','stuck') -or
         $state.removed -ne ($case -notin 'existing','foreign') -or
         $state.installed -ne ($case -in 'existing','foreign','stuck')) {
         throw "Unexpected result for $case - $($state.report)"
