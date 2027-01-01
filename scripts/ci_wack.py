@@ -14,9 +14,13 @@ class ReportTree(ET.TreeBuilder):
         raise ValueError("Unexpected document type")
 
 
+def local_name(name):
+    return name.rsplit("}", 1)[-1].upper()
+
+
 def field(node, key):
     for name, value in node.attrib.items():
-        if name.upper() == key:
+        if local_name(name) == key:
             return value.strip().upper()
     for child in node:
         if child.tag.split("}")[-1].upper() == key:
@@ -24,8 +28,94 @@ def field(node, key):
     return ""
 
 
+def normalized(value):
+    return re.sub("[^a-z0-9]", "", value.lower())
+
+
+# These are labels, not a positional map. Different kits can reorder or omit tests.
+TEST_LABELS = {normalized(label): label for label in (
+    "Install signed driver and executable files", "User account control run level",
+    "Application count", "App manifest", "File association verbs", "Registry checks",
+    "Enterprise features", "Resource packages", "Banned file analyzer",
+    "Private code signing", "App resources", "Branding", "Debug configuration",
+    "Special use capabilities", "ExclusiveTo attribute", "Type location",
+    "Type name case-sensitivity", "Type name correctness", "General metadata correctness",
+    "Properties", "Archive files usage", "Blocked executables", "Platform appropriate files",
+    "DPI awareness validation", "Supported API", "Binary analyzer", "Crashes and hangs",
+    "App launch", "App suspend", "App manifest resources", "Package compliance",
+)}
+GROUPS = {normalized(label): label for label in (
+    "Digitally signed file test", "User account control (UAC) test", "Package compliance test",
+    "Windows security features test", "App manifest resources tests", "Debug configuration test",
+    "App Capabilities test", "Windows Runtime metadata validation", "Package sanity test",
+    "High-DPI support", "Supported API test", "Performance test", "Platform appropriate files test",
+)}
+
+# Message text stays private. Render only matching constants, never captured substrings.
+HINTS = {
+    "launch API reference": ("launch process", "process launch", "createprocess", "shellexecute", "winexec"),
+    "blocked executable reference": ("blocked executable", "blocked process"),
+    "DPI awareness": ("dpi-aware", "dpi aware", "dpiaware", "high dpi", "high-dpi"),
+    "debug build": ("debug configuration", "debug version", "debug build"),
+    "unsupported API": ("unsupported api", "not supported for this application type"),
+    "signature issue": ("not signed", "invalid signature", "unsigned file"),
+    "architecture mismatch": ("wrong architecture", "architecture mismatch"),
+    "access denied": ("access denied", "access is denied"),
+    "timeout": ("timed out", "timeout"),
+    "PromptChord executable mentioned": ("promptchord.exe",),
+    "bundled Python component mentioned": ("python313.dll", ".pyd"),
+    "CreateProcessW": ("createprocessw",),
+    "ShellExecuteW": ("shellexecutew",),
+    "command interpreter mentioned": ("cmd.exe", '"cmd"', "powershell.exe"),
+}
+
+
+def message_details(test):
+    matches, codes = set(), set()
+    messages = 0
+    for element in test.iter():
+        tag = local_name(element.tag)
+        if tag == "MESSAGE":
+            messages += 1
+        if tag in {"MESSAGE", "ERROR", "WARNING", "TEXT", "DETAIL", "DESCRIPTION_TEXT"}:
+            text = " ".join((element.text or "", field(element, "TEXT"),
+                             field(element, "MESSAGE"))).lower()
+            for hint, patterns in HINTS.items():
+                if any(p in text for p in patterns):
+                    matches.add(hint)
+        # Only explicitly identified, fixed-width HRESULTs. Never scan free text for hex.
+        if tag in {"TEST", "MESSAGE", "ERROR", "WARNING"}:
+            for key in ("HRESULT", "ERRORCODE", "ERROR_CODE"):
+                code = field(element, key)
+                if len(codes) < 3 and re.fullmatch(r"0X[89A-F][0-9A-F]{7}", code):
+                    codes.add(f"0x{code[2:]}")
+    return [f"messages {messages}", *sorted(matches), *sorted(codes)]
+
+
+def finding(test, group, ordinal, result):
+    raw = field(test, "NAME") or field(test, "TEST_NAME") or field(test, "TITLE")
+    label = TEST_LABELS.get(normalized(raw), "unrecognized test")
+    parts = [f"test {ordinal} {result}", label]
+    for key in ("INDEX", "TEST_ID", "ID"):
+        value = field(test, key)
+        if re.fullmatch("[0-9]{1,5}", value):
+            parts.append(f"WACK {key} {int(value)}")
+            break
+    if group is not None:
+        title = GROUPS.get(normalized(field(group, "TITLE")))
+        if title:
+            parts.append(title)
+        number = field(group, "NUMBER")
+        if re.fullmatch("[0-9]{1,5}", number):
+            parts.append(f"requirement {int(number)}")
+    optional = field(test, "OPTIONAL")
+    parts.append({"TRUE": "optional", "FALSE": "required", "1": "optional",
+                  "0": "required"}.get(optional, "requirement status unknown"))
+    return " | ".join([*parts, *message_details(test)])
+
+
 def summarize(path, exit_code):
-    """Never copy XML, messages, paths, test names or exception text to CI."""
+    """Emit allowlisted labels, bounded identifiers and counts only."""
     if not path.is_file():
         return False, ["report missing"]
     if path.stat().st_size > 32 * 1024 * 1024:
@@ -42,6 +132,8 @@ def summarize(path, exit_code):
 
     counts = Counter()
     details = []
+    groups = {test: group for group in root.iter() if local_name(group.tag) == "REQUIREMENT"
+              for test in group if local_name(test.tag) == "TEST"}
     for node in root.iter():
         if node.tag.split("}")[-1].upper() != "TEST":
             continue
@@ -50,14 +142,7 @@ def summarize(path, exit_code):
             result = "UNKNOWN"
         counts[result] += 1
         if result in {"FAIL", "WARNING", "INCOMPLETE", "UNKNOWN"} and len(details) < 30:
-            # Include only fixed categories. Never echo arbitrary XML labels.
-            label = field(node, "NAME") or field(node, "TEST_NAME")
-            category = next((item for item in (
-                "manifest", "crash", "debug", "performance", "supported api",
-                "binary", "security", "platform", "resources", "capability",
-                "package", "signature", "launch", "install"
-            ) if item in label.lower()), "other")
-            details.append(f"test {counts.total()} ({category}) {result}")
+            details.append(finding(node, groups.get(node), counts.total(), result))
     totals = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
     # Preserve the kit's verdict separately from our conservative CI gate.
     passed = (exit_code == 0 and overall == "PASS" and counts["PASS"] > 0

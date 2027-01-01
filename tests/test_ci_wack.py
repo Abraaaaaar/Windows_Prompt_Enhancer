@@ -36,7 +36,71 @@ def test_only_safe_fields_leave_runner(tmp_path):
     passed, lines = wack.summarize(report, 1)
     assert not passed
     assert lines == ["overall FAIL", "test counts FAIL 1, UNKNOWN 1",
-                     "test 1 (manifest) FAIL", "test 2 (other) UNKNOWN"]
+                     "test 1 FAIL | unrecognized test | requirement status unknown | messages 0",
+                     "test 2 UNKNOWN | unrecognized test | requirement status unknown | messages 0"]
+
+
+def test_desktop_report_findings_are_identified_by_metadata(tmp_path):
+    path = tmp_path / "fixture.xml"
+    passes = '<TEST RESULT="PASS"/>' * 21
+    path.write_text(f'''<REPORT xmlns="urn:wack" OVERALL_RESULT="WARNING">
+      <REQUIREMENTS><REQUIREMENT NUMBER="12" TITLE="Package sanity test">
+        {passes}
+        <TEST INDEX="88" NAME="Blocked executables" OPTIONAL="TRUE">
+          <MESSAGES>
+            <MESSAGE TEXT="private/PromptChord.exe references CreateProcessW"/>
+            <MESSAGE TEXT="private.pyd contains a blocked executable reference to cmd.exe"/>
+          </MESSAGES>
+          <RESULT><![CDATA[FAIL]]></RESULT>
+        </TEST>
+        <TEST RESULT="PASS"/>
+      </REQUIREMENT>
+      <REQUIREMENT NUMBER="13" TITLE="High-DPI support">
+        <TEST INDEX="92" NAME="DPIAwarenessValidation" OPTIONAL="FALSE">
+          <MESSAGES><MESSAGE HRESULT="0x80070005"><![CDATA[private DPI-aware]]></MESSAGE></MESSAGES>
+          <RESULT><![CDATA[WARNING]]></RESULT>
+        </TEST>
+      </REQUIREMENT></REQUIREMENTS></REPORT>''', encoding="utf-16")
+    passed, lines = wack.summarize(path, 0)
+    assert not passed
+    assert lines[1] == "test counts FAIL 1, PASS 22, WARNING 1"
+    assert lines[2].startswith("test 22 FAIL | Blocked executables | WACK INDEX 88 | Package sanity test")
+    assert "optional | messages 2" in lines[2]
+    assert "CreateProcessW" in lines[2] and "command interpreter mentioned" in lines[2]
+    assert lines[3].startswith("test 24 WARNING | DPI awareness validation | WACK INDEX 92")
+    assert "High-DPI support | requirement 13 | required | messages 1" in lines[3]
+    assert "0x80070005" in lines[3]
+    assert "private" not in str(lines)
+
+
+def test_index_does_not_imply_name_or_requirement(tmp_path):
+    path = tmp_path / "fixture.xml"
+    path.write_text('''<REPORT OVERALL_RESULT="PASS">
+      <REQUIREMENT TITLE="::warning::private" NUMBER="123456">
+        <TEST INDEX="88" RESULT="FAIL" OPTIONAL="private">
+          <TEST_NAME>private user</TEST_NAME>
+          <MESSAGE TEXT="private 0x80070005" ERRORCODE="0xBAD00000private"/>
+        </TEST>
+        <TEST INDEX="private" RESULT="WARNING" NAME="Branding"/>
+      </REQUIREMENT></REPORT>''')
+    passed, lines = wack.summarize(path, 0)
+    assert not passed
+    assert lines[2] == "test 1 FAIL | unrecognized test | WACK INDEX 88 | requirement status unknown | messages 1"
+    assert lines[3] == "test 2 WARNING | Branding | requirement status unknown | messages 0"
+    assert "private" not in str(lines)
+
+
+def test_diagnostic_limits_and_direct_child_fields(tmp_path):
+    path = tmp_path / "fixture.xml"
+    test = """<TEST RESULT="FAIL"><TEST_ID>123</TEST_ID><TEST_NAME>Debug configuration</TEST_NAME>
+              <OPTIONAL>1</OPTIONAL><MESSAGES>""" + "".join(
+        f'<MESSAGE ERROR_CODE="0x8007000{i}"/>' for i in range(6)) + "</MESSAGES></TEST>"
+    path.write_text('<REPORT OVERALL_RESULT="FAIL">' + test * 31 + '</REPORT>')
+    passed, lines = wack.summarize(path, 0)
+    assert not passed and len(lines) == 32
+    assert lines[1] == "test counts FAIL 31"
+    assert "Debug configuration | WACK TEST_ID 123 | optional | messages 6" in lines[2]
+    assert lines[2].count("0x") == 3
 
 
 @pytest.mark.parametrize("case", ["pass", "reset", "timeout", "missing", "error"])
