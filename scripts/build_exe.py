@@ -25,8 +25,15 @@ MANIFEST_PATH = PROJECT_ROOT / "scripts" / "PromptChord.exe.manifest"
 
 
 def verify_dpi_manifest(data: bytes) -> None:
-    """Check the actual process startup resource, including Windows XML namespaces."""
+    """Check the EXE's own assembly identity and startup DPI resource."""
     root = ET.fromstring(data)
+    asm = "{urn:schemas-microsoft-com:asm.v1}"
+    identities = root.findall(asm + "assemblyIdentity")
+    # A dependent assembly (e.g. Common Controls) cannot identify the EXE.
+    if (root.tag != asm + "assembly" or len(identities) != 1 or root[0] is not identities[0]
+            or identities[0].attrib != {"name": "PromptChord", "type": "win32",
+                                       "version": "1.0.0.0", "processorArchitecture": "amd64"}):
+        raise ValueError("Invalid embedded PromptChord assembly identity")
     settings = root.find("v3:application/v3:windowsSettings", {"v3": "urn:schemas-microsoft-com:asm.v3"})
     for year, name, value in (("2005", "dpiAware", "true/pm"), ("2016", "dpiAwareness", "PerMonitorV2")):
         tag = f"{{http://schemas.microsoft.com/SMI/{year}/WindowsSettings}}{name}"

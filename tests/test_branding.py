@@ -34,10 +34,27 @@ def test_executable_manifest_keeps_windows_defaults_and_per_monitor_dpi(onedir):
     level = root.find(".//{*}requestedExecutionLevel")
     assert level.attrib == {"level": "asInvoker", "uiAccess": "false"}
     assert root.findtext(".//{*}longPathAware") == "true"
-    assert root.find(".//{*}assemblyIdentity").get("name") == "Microsoft.Windows.Common-Controls"
+    assert root.find("{*}assemblyIdentity").get("name") == APP
+    dependency = root.find("{*}dependency/{*}dependentAssembly/{*}assemblyIdentity")
+    assert dependency.get("name") == "Microsoft.Windows.Common-Controls"
     assert "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" in {
         entry.get("Id") for entry in root.findall(".//{*}supportedOS")
     }
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "misplaced", "architecture"])
+def test_build_requires_executable_identity_even_with_common_controls(case):
+    root = ElementTree.parse(MANIFEST_PATH).getroot()
+    identity = root.find("{*}assemblyIdentity")
+    if case == "architecture":
+        identity.set("processorArchitecture", "x86")
+    else:
+        if case != "duplicate":
+            root.remove(identity)
+        if case != "missing":
+            root.append(identity)
+    with pytest.raises(ValueError, match="PromptChord assembly identity"):
+        verify_dpi_manifest(ElementTree.tostring(root))
 
 
 @pytest.mark.parametrize("before,after", [

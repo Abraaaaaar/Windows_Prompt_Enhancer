@@ -33,7 +33,8 @@ function Start-PackagedProbe($ApplicationId, $FullName) {
     if ($case -eq 'unaware') { return 'unaware' }
     return 'PerMonitorV2'
 }
-function Invoke-PackageWack($FullName) {
+function Invoke-PackageWack($FullName, $InstallLocation) {
+    if ($InstallLocation -ne 'fixture_dir') { throw 'Unexpected install location' }
     if (!$state.activated -or $FullName -cne 'fixture_full' -or !$state.installed) { throw 'Unexpected WACK target' }
     $state.wack = $true
     if ($case -eq 'wackerror') { throw 'Simulated WACK failure' }

@@ -8,6 +8,45 @@ import pytest
 from scripts import ci_wack as wack
 
 
+@pytest.mark.parametrize("message", ["File private could not be processed",
+                                     "Could not process the binary private"])
+def test_dpi_processing_warning_is_not_lost(tmp_path, message):
+    path = tmp_path / "report.xml"
+    path.write_text('<REPORT OVERALL_RESULT="WARNING"><TEST NAME="DPIAwarenessValidation" '
+                    f'RESULT="WARNING"><MESSAGE>{message}</MESSAGE>'
+                    '<MESSAGE>App is not DPI aware</MESSAGE></TEST></REPORT>')
+    passed, lines = wack.summarize(path, 0)
+    assert not passed and "private" not in str(lines)
+    assert lines[-1].endswith("DPI message 1: binary processing failed | DPI message 2: unaware")
+
+
+@pytest.mark.parametrize("case", ["valid", "mt_error", "missing", "wrong_dpi", "timeout"])
+def test_check_installed_resource_separately_from_external_activation(tmp_path, monkeypatch, case):
+    installed = tmp_path / "private" / "PromptChord.exe"
+
+    def fake_mt(tool, *args, timeout):
+        assert tool == tmp_path / "mt.exe"
+        assert f"-inputresource:{installed};#1" in args and "-validate_manifest" in args
+        if case == "timeout":
+            raise subprocess.TimeoutExpired("private", timeout)
+        if case != "missing":
+            data = Path("scripts/PromptChord.exe.manifest").read_bytes()
+            if case == "wrong_dpi":
+                data = data.replace(b"PerMonitorV2", b"PerMonitor")
+            Path(args[-1].removeprefix("-out:")).write_bytes(data)
+        return int(case == "mt_error")
+
+    monkeypatch.setattr(wack, "invoke", fake_mt)
+    monkeypatch.setattr(wack, "activation_context", lambda path:
+                        "CreateActCtxW error 5" if path == installed else "PerMonitorV2")
+    valid, lines = wack.dpi_evidence(installed, tmp_path, tmp_path)
+    assert valid == (case == "valid")
+    assert lines[0].endswith("(build) PerMonitorV2")
+    assert lines[1].endswith("(installed) CreateActCtxW error 5")
+    assert "private" not in str(lines)
+    assert not list(tmp_path.iterdir())
+
+
 def test_dpi_messages_keep_reason_separate_from_heading(tmp_path):
     report = tmp_path / "report.xml"
     report.write_text(r'''<REPORT xmlns="urn:wack" OVERALL_RESULT="WARNING">

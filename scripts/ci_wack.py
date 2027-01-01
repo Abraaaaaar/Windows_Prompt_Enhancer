@@ -1,4 +1,5 @@
 """Run the installed-package WACK suite on disposable Windows CI only."""
+import ctypes
 import os
 import re
 import subprocess
@@ -83,6 +84,10 @@ DPI_CLUES = {
     "SetProcessDpiAwareness": r"\bsetprocessdpiawareness\b",
     "SetProcessDPIAware": r"\bsetprocessdpiaware\b",
     "inspection error": r"\b(?:unable to|failed to|could not) (?:read|parse|open|inspect|load)\b",
+    "binary processing failed": (
+        r"\b(?:(?:could not|cannot|can't|unable to|failed to) (?:be processed|process)"
+        r"|processing (?:failed|error)|error processing|was not processed)\b"
+    ),
     "WACK detected neither PMv2 manifest nor DPI API call":
         r"\bneither has per[- ]?monitor[- ]?v2 manifested in the manifest nor calls into dpi[- ]?awareness apis?\b",
 }
@@ -212,14 +217,66 @@ def check(tool, full_name, temporary):
         return False, [f"{stage} tool or filesystem error"]
 
 
+def activation_context(exe):
+    """Read resource #1 from an unpackaged caller, without running the executable."""
+    class ActCtx(ctypes.Structure):
+        _fields_ = [
+            ("size", ctypes.c_uint32), ("flags", ctypes.c_uint32), ("source", ctypes.c_wchar_p),
+            ("arch", ctypes.c_uint16), ("language", ctypes.c_uint16), ("directory", ctypes.c_void_p),
+            ("resource", ctypes.c_void_p), ("application", ctypes.c_void_p), ("module", ctypes.c_void_p),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateActCtxW.restype = ctypes.c_void_p
+    # ACTCTX_FLAG_RESOURCE_NAME_VALID and CREATEPROCESS_MANIFEST_RESOURCE_ID.
+    spec = ActCtx(ctypes.sizeof(ActCtx), 8, str(exe), 0, 0, None, 1)
+    handle = ctypes.c_void_p(kernel.CreateActCtxW(ctypes.byref(spec)))
+    if handle.value == ctypes.c_void_p(-1).value:
+        return f"CreateActCtxW error {ctypes.get_last_error()}"
+    try:
+        value = ctypes.create_unicode_buffer(128)
+        namespace = "http://schemas.microsoft.com/SMI/2016/WindowsSettings"
+        if not kernel.QueryActCtxSettingsW(0, handle, namespace, "dpiAwareness", value, len(value), None):
+            return f"QueryActCtxSettingsW error {ctypes.get_last_error()}"
+        return "PerMonitorV2" if value.value == "PerMonitorV2" else "unexpected declaration"
+    finally:
+        kernel.ReleaseActCtx(handle)
+
+
+def dpi_evidence(installed, sdk, temporary):
+    """Compare two SHA256-matched paths independently of WACK's verdict."""
+    built = Path("dist/PromptChord/PromptChord.exe").absolute()
+    lines = [f"external activation context ({label}) {activation_context(path)}"
+             for label, path in (("build", built), ("installed", installed))]
+    try:
+        with tempfile.TemporaryDirectory(dir=temporary) as work:
+            output = Path(work) / "embedded.manifest"
+            code = invoke(sdk / "mt.exe", "-nologo", f"-inputresource:{installed};#1",
+                          "-validate_manifest", f"-out:{output}", timeout=30)
+            if code or not output.is_file():
+                return False, [*lines, "installed manifest SDK validation failed"]
+            root = ET.parse(output, parser=ET.XMLParser(target=ReportTree())).getroot()
+            ns = {"a": "urn:schemas-microsoft-com:asm.v3",
+                  "d": "http://schemas.microsoft.com/SMI/2016/WindowsSettings"}
+            if root.findtext("a:application/a:windowsSettings/d:dpiAwareness", namespaces=ns) != "PerMonitorV2":
+                return False, [*lines, "installed manifest missing expected PMv2"]
+            return True, [*lines, "installed manifest SDK validation passed (PerMonitorV2)"]
+    except (OSError, ValueError, ET.ParseError, subprocess.TimeoutExpired):
+        return False, [*lines, "installed manifest SDK validation unavailable"]
+
+
 def main():
     if (os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("PHASE8H_RUNNER") != "github-hosted"
             or os.getenv("GITHUB_REF") != "refs/heads/store/msix-packaging"
-            or len(sys.argv) != 2 or not re.fullmatch(
+            or len(sys.argv) != 3 or not re.fullmatch(
                 r"Local\.WindowsPromptEnhancer_1\.0\.0\.0_x64__[a-z0-9]{13}", sys.argv[1])):
         raise SystemExit("Expected the provisional package on the hosted Windows test job.")
     passed, lines = check(Path(os.getenv("PHASE8H_APPCERT", "")), sys.argv[1], os.environ["RUNNER_TEMP"])
+    valid, evidence = dpi_evidence(Path(sys.argv[2]) / "PromptChord.exe",
+                                   Path(os.environ["SDK_BIN"]), os.environ["RUNNER_TEMP"])
+    lines.extend(evidence)
+    passed = passed and valid
     lines.append("CI gate passed" if passed else "CI gate failed or incomplete")
     Path("build/wack-summary.md").write_text(
         "".join(f"- WACK {line}\n" for line in lines), encoding="ascii")

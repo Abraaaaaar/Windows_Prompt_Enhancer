@@ -49,3 +49,28 @@ timestamps and signing can still affect binary output.
 For upgrades, review direct and transitive changes and verify the exact compatible
 wheel SHA-256 on PyPI. Update the lock and repeat the clean installation, audit,
 notice generation, tests and packaging checks before adopting the change.
+
+## DPI verification for the Windows build
+
+The original PMv2 executables at `ef96314` lacked a top-level Win32
+`assemblyIdentity`. The only identity described the Common Controls dependency.
+Windows could read PerMonitorV2, but the Windows SDK manifest validator rejected
+both builds with error `10100ba` (missing definition identity). Adding the EXE's
+own identity as the first child of `assembly` fixed that validation error on both
+builds. This identity is separate from the MSIX publisher and Store identity.
+
+To reproduce from a Developer PowerShell with the Windows SDK installed, run
+the following for the directory build and repeat with `dist\PromptChord.exe`.
+
+```powershell
+mt.exe -nologo "-inputresource:dist\PromptChord\PromptChord.exe;#1" -validate_manifest -out:build\checked.manifest
+```
+
+The hosted workflow checks the installed file's SHA-256 against the directory
+build, reads the activated process DPI context and validates the installed
+manifest using `mt.exe`. It also calls `CreateActCtxW` on both paths from the
+same unpackaged process. Error 5 on only the installed path means Windows denied
+that activation-context query even though ordinary reads succeeded. This probe
+cannot establish which API failed inside WACK. If TEST92 reports a processing
+failure, preserve that finding separately from its final awareness label.
+Neither probe overrides a WACK warning or failure.

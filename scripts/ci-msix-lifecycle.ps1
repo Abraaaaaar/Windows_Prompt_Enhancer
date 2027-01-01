@@ -107,9 +107,9 @@ function Assert-HostedTestJob {
     }
 }
 
-function Invoke-PackageWack([string]$FullName) {
+function Invoke-PackageWack([string]$FullName, [string]$InstallLocation) {
     Assert-HostedTestJob
-    & ./build/ci/Scripts/python.exe -I -B "$PSScriptRoot\ci_wack.py" $FullName
+    & ./build/ci/Scripts/python.exe -I -B "$PSScriptRoot\ci_wack.py" $FullName $InstallLocation
     if ($LASTEXITCODE -ne 0) { throw 'WACK did not pass. See the sanitized report.' }
 }
 
@@ -154,7 +154,7 @@ function Test-ProvisionalPackage([string]$PackagePath) {
         }
         $results.Activation = 'passed (AUMID and fresh private defaults)'
         $stage = 'WACK'
-        Invoke-PackageWack $pkg.PackageFullName
+        Invoke-PackageWack $pkg.PackageFullName $pkg.InstallLocation
         $results.WACK = 'passed'
         if ($results.ProcessDPI -ne 'PerMonitorV2') {
             $stage = 'DpiVerification'
