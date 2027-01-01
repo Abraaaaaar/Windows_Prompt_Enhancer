@@ -70,13 +70,43 @@ HINTS = {
 }
 
 
-def message_details(test):
+DPI_CLUES = {
+    "PromptChord.exe": r"\bpromptchord\.exe\b",
+    "validation heading": r"validation test detected",
+    "manifest reference": r"\bmanifest(?:ed)?\b",
+    "PerMonitorV2 reference": r"\bper[- ]?monitor[- ]?v(?:ersion *)?2\b",
+    "PerMonitor reference": r"\bper[- ]?monitor\b(?![- ]?v(?:ersion *)?2\b)",
+    "system aware": r"\bsystem[- ]?aware\b",
+    "unaware": r"\b(?:not (?:high[- ])?dpi[- ]?aware|dpi[- ]?unaware)\b",
+    "API reference": r"\bdpi[- ]?awareness apis?\b",
+    "SetProcessDpiAwarenessContext": r"\bsetprocessdpiawarenesscontext\b",
+    "SetProcessDpiAwareness": r"\bsetprocessdpiawareness\b",
+    "SetProcessDPIAware": r"\bsetprocessdpiaware\b",
+    "inspection error": r"\b(?:unable to|failed to|could not) (?:read|parse|open|inspect|load)\b",
+    "WACK detected neither PMv2 manifest nor DPI API call":
+        r"\bneither has per[- ]?monitor[- ]?v2 manifested in the manifest nor calls into dpi[- ]?awareness apis?\b",
+}
+
+
+def dpi_message(node, number):
+    # Keep evidence per message. An API named as an example does not prove usage.
+    parts = [*node.itertext(), *(value for child in node.iter()
+                                for value in child.attrib.values())]
+    text = " ".join(" ".join(parts).lower().split())
+    clues = [label for label, pattern in DPI_CLUES.items() if re.search(pattern, text)]
+    return f"DPI message {number}: " + (", ".join(clues) or "unrecognized wording")
+
+
+def message_details(test, *, dpi=False):
     matches, codes = set(), set()
+    diagnostics = []
     messages = 0
     for element in test.iter():
         tag = local_name(element.tag)
         if tag == "MESSAGE":
             messages += 1
+            if dpi and messages <= 6:
+                diagnostics.append(dpi_message(element, messages))
         if tag in {"MESSAGE", "ERROR", "WARNING", "TEXT", "DETAIL", "DESCRIPTION_TEXT"}:
             text = " ".join((element.text or "", field(element, "TEXT"),
                              field(element, "MESSAGE"))).lower()
@@ -89,7 +119,9 @@ def message_details(test):
                 code = field(element, key)
                 if len(codes) < 3 and re.fullmatch(r"0X[89A-F][0-9A-F]{7}", code):
                     codes.add(f"0x{code[2:]}")
-    return [f"messages {messages}", *sorted(matches), *sorted(codes)]
+    if dpi and messages > len(diagnostics):
+        diagnostics.append("additional DPI messages omitted")
+    return [f"messages {messages}", *sorted(matches), *sorted(codes), *diagnostics]
 
 
 def finding(test, group, ordinal, result):
@@ -111,7 +143,7 @@ def finding(test, group, ordinal, result):
     optional = field(test, "OPTIONAL")
     parts.append({"TRUE": "optional", "FALSE": "required", "1": "optional",
                   "0": "required"}.get(optional, "requirement status unknown"))
-    return " | ".join([*parts, *message_details(test)])
+    return " | ".join([*parts, *message_details(test, dpi=label == "DPI awareness validation")])
 
 
 def summarize(path, exit_code):

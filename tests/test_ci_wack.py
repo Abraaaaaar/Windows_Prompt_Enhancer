@@ -8,6 +8,46 @@ import pytest
 from scripts import ci_wack as wack
 
 
+def test_dpi_messages_keep_reason_separate_from_heading(tmp_path):
+    report = tmp_path / "report.xml"
+    report.write_text(r'''<REPORT xmlns="urn:wack" OVERALL_RESULT="WARNING">
+      <TEST NAME="DPIAwarenessValidation" RESULT="WARNING">
+        <MESSAGE TEXT="The DPI-awareness validation test detected following warnings:"/>
+        <MESSAGE><TEXT>File C:\Users\private\PromptChord.exe neither has
+          PerMonitorV2 manifested in the manifest nor calls into DPI Awareness APIs
+          for ex: user32!SetProcessDpiAwarenessContext</TEXT>
+          <DETAIL secret="token">::warning::private</DETAIL></MESSAGE>
+      </TEST></REPORT>''')
+    passed, lines = wack.summarize(report, 0)
+    assert not passed
+    assert lines[2].endswith(
+        "DPI message 1: validation heading | DPI message 2: PromptChord.exe, "
+        "manifest reference, PerMonitorV2 reference, API reference, "
+        "SetProcessDpiAwarenessContext, WACK detected neither PMv2 manifest nor DPI API call")
+    assert all(value not in lines[2] for value in ("private", "token", "Users", "::"))
+
+
+def test_dpi_clues_are_bounded_and_never_infer_missing_support(tmp_path):
+    report = tmp_path / "report.xml"
+    report.write_text('<REPORT OVERALL_RESULT="WARNING">'
+                      '<TEST NAME="DPI awareness validation" RESULT="WARNING">'
+                      '<MESSAGE>Could not parse manifest</MESSAGE>'
+                      '<MESSAGE TEXT="PerMonitor SetProcessDpiAwareness"/>'
+                      '<MESSAGE>Per-Monitor V2</MESSAGE>' +
+                      '<MESSAGE>private</MESSAGE>' * 4 +
+                      '</TEST><TEST NAME="Blocked executables" RESULT="FAIL">'
+                      '<MESSAGE>PerMonitorV2</MESSAGE></TEST></REPORT>')
+    passed, lines = wack.summarize(report, 0)
+    assert not passed
+    assert "DPI message 1: manifest reference, inspection error" in lines[2]
+    assert "DPI message 2: PerMonitor reference, SetProcessDpiAwareness" in lines[2]
+    assert "DPI message 3: PerMonitorV2 reference" in lines[2]
+    assert "DPI message 6: unrecognized wording | additional DPI messages omitted" in lines[2]
+    assert "DPI message 7" not in lines[2]
+    assert "neither" not in lines[2] and "private" not in lines[2]
+    assert "DPI message" not in lines[3]
+
+
 @pytest.mark.parametrize("xml,code,expected", [
     ('<REPORT OVERALL_RESULT="PASS"><TEST RESULT="PASS"/></REPORT>', 0, True),
     ('<REPORT OVERALL_RESULT="PASS"><TEST RESULT="PASS"/></REPORT>', 1, False),
