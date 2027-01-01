@@ -18,8 +18,20 @@ def test_blocked_references_are_counted_per_message_and_sanitized(tmp_path):
     passed, lines = wack.summarize(path, 0)
     assert not passed and "private" not in str(lines)
     assert "PromptChord.exe / CreateProcessW x1" in lines[-1]
-    assert "tcl86t.dll / cmd.exe x2" in lines[-1]
+    assert "tcl86t.dll / cmd.exe x1" in lines[-1]
+    assert "tcl86t.dll / cmd (bare) x1" in lines[-1]
     assert "unknown / unknown x1" in lines[-1]
+
+
+def test_cmd_candidates_survive_summary_without_paths_or_false_suffixes(tmp_path):
+    path = tmp_path / "report.xml"
+    messages = "".join(f'<MESSAGE>private/{name} "CMD"</MESSAGE>' for name in wack.CMD_CANDIDATES)
+    path.write_text('<REPORT OVERALL_RESULT="WARNING"><TEST NAME="Blocked executables" RESULT="FAIL">'
+                    + messages + '<MESSAGE>private/other.dll CCmdUI cmdlet</MESSAGE></TEST></REPORT>')
+    passed, lines = wack.summarize(path, 0)
+    assert not passed and "private" not in str(lines)
+    assert lines[-1].count(" / cmd (bare) x1") == 23
+    assert "cmd.exe" not in lines[-1] and "unknown / unknown x1" in lines[-1]
 
 
 @pytest.mark.parametrize("message", ["File private could not be processed",

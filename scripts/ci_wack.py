@@ -67,7 +67,7 @@ HINTS = {
     "bundled Python component mentioned": ("python313.dll", ".pyd"),
     "CreateProcessW": ("createprocessw",),
     "ShellExecuteW": ("shellexecutew",),
-    "command interpreter mentioned": ("cmd.exe", '"cmd"', "powershell.exe"),
+    "command interpreter mentioned": ("cmd.exe", "powershell.exe"),
 }
 
 
@@ -102,26 +102,36 @@ def dpi_message(node, number):
     return f"DPI message {number}: " + (", ".join(clues) or "unrecognized wording")
 
 
+CMD_CANDIDATES = (
+    "auto.tcl", "history.tcl", "init.tcl", "package.tcl", "safe.tcl", "tm.tcl",
+    "button.tcl", "comdlg.tcl", "console.tcl", "obsolete.tcl", "scrlbar.tcl",
+    "tearoff.tcl", "tk.tcl", "scrollbar.tcl", "unsupported.tcl",
+    "msgcat-1.6.1.tm", "tcltest-2.5.8.tm", "_socket.pyd", "base_library.zip",
+    "_rust.pyd", "libcrypto-3.dll", "libssl-3.dll", "tk86t.dll",
+)
+
+
 def launch_evidence(message):
     """Associate known components and references only within a single TEST88 message."""
     text = " ".join([*message.itertext(), *(v for n in message.iter() for v in n.attrib.values())]).lower()
     components = ("PromptChord.exe", "python313.dll", "tcl86t.dll", "ucrtbase.dll",
-                  "win32api.pyd", "win32process.pyd", "shell.pyd")
+                  "win32api.pyd", "win32process.pyd", "shell.pyd", *CMD_CANDIDATES)
     references = ("CreateProcessW", "CreateProcessAsUserW", "ShellExecuteW", "ShellExecuteExW",
                   "WinExec", "_wsystem", "_wspawnv", "_wspawnve", "cmd.exe", "powershell.exe",
                   "reg.exe", "wscript.exe", "cscript.exe", "rundll32.exe", "mshta.exe",
                   "regsvr32.exe", "msiexec.exe", "taskkill.exe")
-    # WACK can report the same command with or without its executable suffix.
+    # Keep the spelling WACK reported. A bare token is not a filename.
     def mentioned(label):
         pattern = re.escape(label.lower())
-        if label in references and label.endswith(".exe"):
-            pattern = re.escape(label[:-4]) + r"(?:\.exe)?"
         return re.search(r"(?<![\w.])" + pattern + r"(?!\w)", text)
 
     def labels(options):
         return "+".join(label for label in options if mentioned(label)) or "unknown"
 
-    return f"{labels(components)} / {labels(references)}"
+    refs = [label for label in references if mentioned(label)]
+    refs.extend(label[:-4] + " (bare)" for label in references if label.endswith(".exe")
+                and re.search(r"(?<![\w.])" + re.escape(label[:-4]) + r"(?!\w|\.exe\b)", text))
+    return f"{labels(components)} / {'+'.join(refs) or 'unknown'}"
 
 
 def message_details(test, *, dpi=False, blocked=False):
@@ -152,8 +162,8 @@ def message_details(test, *, dpi=False, blocked=False):
     if dpi and messages > len(diagnostics):
         diagnostics.append("additional DPI messages omitted")
     if blocked:
-        diagnostics.extend(f"{pair} x{count}" for pair, count in launch_counts.most_common(20))
-        if len(launch_counts) > 20 or messages > 100:
+        diagnostics.extend(f"{pair} x{count}" for pair, count in launch_counts.most_common(50))
+        if len(launch_counts) > 50 or messages > 100:
             diagnostics.append("additional launch messages omitted")
     return [f"messages {messages}", *sorted(matches), *sorted(codes), *diagnostics]
 

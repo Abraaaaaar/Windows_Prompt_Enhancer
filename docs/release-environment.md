@@ -94,3 +94,28 @@ required components. PromptChord uses OS associations for opening its settings
 file and links. Review the sanitized component/reference pairs from TEST88
 against the actual runner build before attributing any remaining findings.
 The local runtime file count and WACK message count are independent.
+
+### Phase 8H.2K local trace
+
+The Phase 8H.2J sanitizer rendered both bare cmd and cmd.exe as cmd.exe.
+Its unknown group represented 23 messages, not 23 observed process launches.
+The original report did not retain the paths. The new report preserves the
+distinction and recognizes the 23 candidate basenames in CMD_CANDIDATES.
+
+Local provisional MSIX SHA-256
+`97a0279c0bb0bbe87c1bf914a06f2626b992a8cb1b24677e90dd49d37fc5aa90`.
+Scan each decompressed MSIX entry for the case-insensitive ASCII byte pattern
+`\bcmd\b`, excluding the three already attributed files PromptChord.exe,
+python313.dll and tcl86t.dll. This produced 176 hits across 23 files.
+
+* 17 Tcl/Tk scripts and modules contained command names or variables.
+  Only _tcl_data/init.tcl contained the literal cmd.exe. InitWinEnv sets
+  COMSPEC to that value only if missing. This assignment launches no process.
+* _socket.pyd describes the ioctl cmd argument. The base_library.zip match
+  was an error string in os.pyc. tk86t.dll contained a command usage string.
+* _rust.pyd, libssl-3.dll and libcrypto-3.dll contained diagnostic and
+  formatting strings including cmd names or values.
+
+The matching count is a hypothesis about TEST88 attribution. The remote build
+had 1,661 staged files versus 1,660 locally. Confirm against the next hosted
+report before attributing individual warnings. Keep runtime files intact.
