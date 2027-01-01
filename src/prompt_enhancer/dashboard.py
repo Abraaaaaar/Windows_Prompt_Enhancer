@@ -39,6 +39,7 @@ from prompt_enhancer.config import (
 from prompt_enhancer.credentials import CredentialManager, PRIVACY_NOTICE_TEXT
 from prompt_enhancer.model_capabilities import compatible_level, thinking_options
 from prompt_enhancer.package_context import package_family
+from prompt_enhancer.sensitive import contains_credential
 from prompt_enhancer.stats import SessionStats
 from prompt_enhancer.theme import COLORS, PILL_STYLES, RADIUS, SPACING, TYPOGRAPHY, content_family
 from prompt_enhancer.tray import create_main_logo_image
@@ -265,6 +266,7 @@ class DashboardWindow:
         is_desktop_installed: Callable[[], bool],
         on_quit: Callable[[], None],
         icon_path: Optional[Path] = None,
+        on_withdraw: Optional[Callable[[], None]] = None,
     ) -> None:
         self._root = root
         self.config = config
@@ -273,6 +275,7 @@ class DashboardWindow:
         self.session_stats = session_stats
         self._get_pipeline_state = get_pipeline_state
         self._on_apply_config = on_apply_config
+        self._on_withdraw = on_withdraw
         self._on_toggle_pause = on_toggle_pause
         self._on_list_models = on_list_models
         self._on_open_config_file = on_open_config_file
@@ -1047,7 +1050,7 @@ class DashboardWindow:
         self._help["hotkeys"] = ContextHelp(
             hk_card, page, "Global shortcuts",
             "Use + between keys, for example ctrl+alt+p. To undo a rewrite, select the rewritten "
-            "text in the original window first.",
+            "text in the original window within 10 minutes. Only the latest rewrite is retained.",
             section=True,
         )
         self._help["hotkeys"].pack(fill="x", padx=SPACING.lg, pady=(SPACING.lg, SPACING.sm))
@@ -1257,7 +1260,7 @@ class DashboardWindow:
 
         ctk.CTkSwitch(
             allow_card,
-            text="Allow Ctrl+A only in listed apps when no text is selected",
+            text="Ask before selecting all in supported fields of listed apps",
             variable=self._auto_select_var,
             command=self._save_allowlist_settings,
             progress_color=COLORS.accent,
@@ -1580,7 +1583,11 @@ class DashboardWindow:
             self._delete_mode_btn.configure(state="disabled" if is_builtin else "normal")
 
     def _create_custom_mode(self) -> None:
-        raw_id = self._new_mode_id_var.get().strip().lower()
+        entered_id = self._new_mode_id_var.get().strip()
+        if contains_credential(entered_id):
+            self._set_feedback("Remove credentials from the mode ID.", COLORS.error)
+            return
+        raw_id = entered_id.lower()
         clean_id = re.sub(r"[^a-z0-9_-]+", "_", raw_id).strip("_")
         if not clean_id:
             self._set_feedback("Enter a valid custom mode ID (letters/numbers).", COLORS.warning)
@@ -1599,7 +1606,11 @@ class DashboardWindow:
             ),
             hotkey=None,
         )
-        self._on_apply_config(new_cfg)
+        try:
+            self._on_apply_config(new_cfg)
+        except ValueError:
+            self._set_feedback("Check the mode ID for credentials and verify vault access.", COLORS.error)
+            return
         self.config = new_cfg
         self._new_mode_id_var.set("")
         self._selected_mode_id = clean_id
@@ -1707,17 +1718,19 @@ class DashboardWindow:
     def _withdraw_consent(self) -> None:
         if not messagebox.askokcancel(
             "Withdraw consent?",
-            "Stop new Gemini requests? Already sent data cannot be recalled. Your key stays "
+            "Stop Gemini requests and clear undo and pending results? Already sent data cannot be recalled. Your key stays "
             "in Windows Credential Manager until you remove it. Restart to review consent again.",
             parent=self._win,
         ):
             return
         # Shared by the dashboard, pipeline and engine. Disable even if persistence fails.
         self.config.privacy_notice_accepted = False
+        if self._on_withdraw:
+            self._on_withdraw()
         self._refresh_security_labels()
         try:
             save_config(self.config, self.config_path)
-        except OSError:
+        except (OSError, ValueError):
             self._set_feedback("Sharing off for this session only. Could not save settings.", COLORS.error)
             return
         self._set_feedback("Gemini sharing off. Restart to review consent.", COLORS.info)
@@ -1725,15 +1738,22 @@ class DashboardWindow:
     def _report_ai_output(self) -> None:
         if messagebox.askokcancel(
             "Open a public GitHub issue?",
-            "Anyone can read public reports. Describe the problem in general terms only. "
+            "Anyone can read public reports and see your GitHub identity. "
+            "For a private report, cancel and email support.promptchord@gmail.com.\n\n"
+            "For either option, describe the problem in general terms only. "
             "Do not include prompts, responses, screenshots, keys or personal information. "
             "No app data is attached. You decide whether to submit the issue on GitHub.",
             parent=self._win,
         ):
-            if not webbrowser.open(
-                "https://github.com/Abraaaaaar/Windows_Prompt_Enhancer/issues/new?title=AI%20output%20report"
-            ):
-                self._set_feedback("Open the project’s GitHub Issues page to report AI output.", COLORS.warning)
+            try:
+                opened = webbrowser.open(
+                    "https://github.com/Abraaaaaar/Windows_Prompt_Enhancer/issues/new?title=AI%20output%20report"
+                )
+            except (OSError, webbrowser.Error):
+                opened = False
+            if not opened:
+                self._set_feedback("Browser unavailable. Email support.promptchord@gmail.com without sensitive details.",
+                                   COLORS.warning)
 
     def _save_api_key(self) -> None:
         key = self._new_key_var.get().strip()
@@ -1745,8 +1765,8 @@ class DashboardWindow:
             self._new_key_var.set("")
             self._refresh_security_labels()
             self._set_feedback("Saved Gemini API key in Windows Credential Manager.", COLORS.success)
-        except Exception as exc:
-            self._set_feedback(f"Could not save key: {exc}", COLORS.error)
+        except Exception:
+            self._set_feedback("Could not save key. Check Windows Credential Manager.", COLORS.error)
 
     def _delete_api_key(self) -> None:
         try:
@@ -1756,8 +1776,8 @@ class DashboardWindow:
                 "Removed API key from Windows Credential Manager." if removed else "No stored API key.",
                 COLORS.info,
             )
-        except Exception as exc:
-            self._set_feedback(f"Could not remove key: {exc}", COLORS.error)
+        except Exception:
+            self._set_feedback("Could not remove key. Check Windows Credential Manager.", COLORS.error)
 
     def _refresh_allowlist_ui(self) -> None:
         if self._allowlist_frame is None or not self._allowlist_frame.winfo_exists():

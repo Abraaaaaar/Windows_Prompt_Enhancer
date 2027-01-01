@@ -1,0 +1,128 @@
+name: Phase 8H Windows checks
+
+on:
+  workflow_dispatch:
+  # Dispatch needs a default-branch workflow. Allow deliberate branch-only runs.
+  push:
+    branches: [store/msix-packaging]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/store/msix-packaging' &&
+      (github.event_name == 'workflow_dispatch' ||
+       startsWith(github.event.head_commit.message, '[phase8h] '))
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.13.13'
+          architecture: x64
+
+      - name: Install locked wheels in a clean environment
+        id: lock
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m venv build/ci
+          $py = 'build/ci/Scripts/python.exe'
+          Get-Content requirements-release.lock | Where-Object { $_ -match '^pip==' } |
+            Set-Content build/bootstrap.txt -Encoding ascii
+          foreach ($file in 'build/bootstrap.txt', 'requirements-release.lock') {
+            & $py -m pip --isolated --disable-pip-version-check install --only-binary=:all: --require-hashes -r $file
+          }
+          & $py scripts/release_check.py --notices
+
+      - name: Run regression suite without live credentials
+        id: tests
+        run: |
+          ./build/ci/Scripts/python.exe -m pytest -q -p no:cacheprovider --junitxml=build/results.xml
+
+      - name: Build standalone and directory executables and provisional MSIX
+        id: package
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $py = 'build/ci/Scripts/python.exe'
+          $env:PYTHONPATH = (Resolve-Path src).Path
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/10.0.26100.0/x64'
+          if (!(Test-Path "$sdk/makeappx.exe") -or !(Test-Path "$sdk/signtool.exe")) {
+            throw 'Required Windows SDK 10.0.26100.0 x64 tools are missing'
+          }
+          & $py scripts/build_exe.py --release
+          & $py scripts/build_exe.py --release --onedir
+          & $py scripts/build_msix.py --package-version 1.0.0.0 --makeappx "$sdk/makeappx.exe"
+          "SDK_BIN=$sdk" >> $env:GITHUB_ENV
+
+      - name: Sign and verify a disposable MSIX copy
+        id: sign
+        shell: powershell
+        env:
+          PHASE8H_RUNNER: ${{ runner.environment }}
+        run: ./scripts/ci-test-sign.ps1
+
+      - name: Smoke-test both frozen entry points without opening the dashboard
+        id: smoke
+        if: success() || (failure() && steps.package.outcome == 'success')
+        run: |
+          foreach ($exe in 'dist/PromptChord.exe', 'dist/PromptChord/PromptChord.exe') {
+            $p = Start-Process $exe -ArgumentList '--print-config' -PassThru -WindowStyle Hidden
+            if (!$p.WaitForExit(60000)) {
+              $p.Kill($true)
+              throw "$exe timed out"
+            }
+            if ($p.ExitCode -ne 0) { throw "$exe exited with $($p.ExitCode)" }
+          }
+
+      - name: Write sanitized report
+        if: always()
+        env:
+          LOCK_RESULT: ${{ steps.lock.outcome }}
+          TEST_RESULT: ${{ steps.tests.outcome }}
+          BUILD_RESULT: ${{ steps.package.outcome }}
+          SIGN_RESULT: ${{ steps.sign.outcome }}
+          SMOKE_RESULT: ${{ steps.smoke.outcome }}
+        run: |
+          $report = @(
+            '# Phase 8H Windows x64 automation'
+            "Commit $env:GITHUB_SHA on $env:ImageOS $env:ImageVersion"
+            "- Release environment $env:LOCK_RESULT"
+            "- Regression suite $env:TEST_RESULT"
+            "- Build and package integrity $env:BUILD_RESULT"
+            "- Temporary signing and verification $env:SIGN_RESULT"
+            "- Frozen CLI smoke tests $env:SMOKE_RESULT"
+            'Provisional identity only. Installed app, interactive testing and certification remain pending.'
+          )
+          if (Test-Path build/results.xml) {
+            $suite = ([xml](Get-Content build/results.xml -Raw)).testsuites.testsuite
+            $report += "Tests $($suite.tests), failures $($suite.failures), errors $($suite.errors), skipped $($suite.skipped)"
+          }
+          foreach ($path in 'requirements-release.lock','dist/PromptChord.exe','dist/PromptChord/PromptChord.exe','dist/PromptChord_1.0.0.0_x64_provisional_unsigned.msix') {
+            if (Test-Path $path) { $report += "- $path SHA256 $((Get-FileHash $path).Hash)" }
+          }
+          if (Test-Path build/test-signatures.txt) { $report += Get-Content build/test-signatures.txt }
+          $report | Set-Content phase8h-report.md
+          $report >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Retain only the report for three days
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: phase8h-windows-report
+          path: phase8h-report.md
+          if-no-files-found: error
+          retention-days: 3

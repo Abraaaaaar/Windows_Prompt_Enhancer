@@ -134,6 +134,20 @@ _user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
 _user32.GetLastInputInfo.restype = wintypes.BOOL
 
 
+class _GuiThreadInfo(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD)] + [
+        (name, wintypes.HWND) for name in ("active", "focus", "capture", "menu", "move", "caret")
+    ] + [("rect", wintypes.RECT)]
+
+
+@dataclass(frozen=True)
+class EditSelection:
+    hwnd: int
+    start: int
+    end: int
+    length: int
+
+
 class ElevationState(str, Enum):
     STANDARD = "standard"
     ELEVATED = "elevated"
@@ -154,6 +168,8 @@ class TargetContext:
     self_elevated: bool
     privilege_mismatch: bool
     original_draft: str = ""
+    auto_field: Optional[EditSelection] = None
+    manual_field: Optional[EditSelection] = None
 
 
 def is_process_elevated(pid: Optional[int] = None) -> ElevationState:
@@ -276,6 +292,47 @@ class WindowInspector:
 
     def is_same_foreground(self, expected: TargetContext) -> bool:
         return bool(expected.pid and self.foreground_key() == (expected.hwnd, expected.pid))
+
+    def edit_selection(self, target: TargetContext, *, strict: bool = False) -> Optional[EditSelection]:
+        """Only trust selection metadata from a focused, native, editable control."""
+        if target.elevation != ElevationState.STANDARD or not self.is_same_foreground(target):
+            return None
+        info = _GuiThreadInfo()
+        info.cbSize = ctypes.sizeof(info)
+        if not _user32.GetGUIThreadInfo(0, ctypes.byref(info)) or info.active != target.hwnd:
+            return None
+        hwnd = info.focus
+        if not hwnd or info.flags & ~1:  # GUI_CARETBLINKING is normal.
+            return None
+        try:
+            if win32process.GetWindowThreadProcessId(hwnd)[1] != target.pid:
+                return None
+            if win32gui.GetClassName(hwnd).casefold() not in {
+                "edit", "richedit20w", "richedit50w", "richeditd2dpt",
+            }:
+                return None
+            # Unsupported controls can still use manual copy. Known native fields
+            # with unsafe or unreadable state must not fall through to that path.
+            blocked = EditSelection(hwnd, -1, -1, -1) if strict else None
+            if win32gui.GetWindowLong(hwnd, -16) & (0x20 | 0x800 | 0x08000000):
+                return blocked
+
+            def query(message):
+                ok, result = win32gui.SendMessageTimeout(hwnd, message, 0, 0, 2, 80)
+                if not ok:
+                    raise TimeoutError
+                return result
+
+            if query(0xD2):  # EM_GETPASSWORDCHAR
+                return blocked
+            length = query(0x0E)  # WM_GETTEXTLENGTH
+            selection = query(0xB0)  # EM_GETSEL packed offsets
+            start, end = selection & 0xffff, (selection >> 16) & 0xffff
+            if not 0 <= start <= end < 0xffff or end > length:
+                return blocked
+            return EditSelection(hwnd, start, end, length)
+        except (OSError, win32gui.error):
+            return EditSelection(hwnd, -1, -1, -1) if strict else None
 
     @staticmethod
     def get_last_input_tick() -> int:

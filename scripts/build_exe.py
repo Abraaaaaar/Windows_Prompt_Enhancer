@@ -80,6 +80,10 @@ def build_pyinstaller_command(
         str(PROJECT_ROOT / "scripts" / "hooks"),
         "--exclude-module",
         "darkdetect._mac_detect",
+        "--exclude-module",
+        "PIL.ImageMath",
+        "--exclude-module",
+        "PIL._imagingmath",
         "--add-data",
         f"{PROJECT_ROOT / 'src' / 'prompt_enhancer' / 'fonts'};prompt_enhancer/fonts",
         "--add-data",
@@ -103,13 +107,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Attach a console window for debugging builds.",
     )
+    parser.add_argument("--release", action="store_true", help="Check the Windows release lock and bundle notices")
     args = parser.parse_args(argv)
+    if args.release:
+        subprocess.run([sys.executable, str(PROJECT_ROOT / "scripts" / "release_check.py"), "--notices"],
+                       cwd=PROJECT_ROOT, check=True)
 
     ico = save_app_ico(ICON_PATH)
     VERSION_PATH.write_text(windows_version_resource(), encoding="utf-8")
     print(f"Generated multi-resolution icon: {ico}")
 
     cmd = build_pyinstaller_command(onedir=args.onedir, console=args.console, icon_path=ico)
+    if args.release:
+        cmd[-1:-1] = ["--add-data", f"{PROJECT_ROOT / 'build' / 'Python-Wheel-Notices.txt'};."]
     print("Running PyInstaller...")
     proc = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
     if proc.returncode != 0:

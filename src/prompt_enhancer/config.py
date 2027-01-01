@@ -16,11 +16,12 @@ from typing import Any, Dict, List, Optional
 
 from prompt_enhancer.model_capabilities import compatible_level, validate_thinking
 from prompt_enhancer.package_context import local_state
+from prompt_enhancer.sensitive import SensitiveSettingError, contains_credential
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_THINKING_LEVEL = "minimal"
 DEFAULT_HOTKEY_BACKEND = "pynput"
-PRIVACY_NOTICE_VERSION = 2
+PRIVACY_NOTICE_VERSION = 3
 SUPPORTED_HOTKEY_BACKENDS = ("pynput", "keyboard")
 SUPPORTED_TOAST_POSITIONS = ("cursor", "corner")
 
@@ -168,7 +169,15 @@ class AppConfig:
     register_launcher_shortcut: bool = False
     thinking_adjusted: bool = field(default=False, init=False, compare=False, repr=False)
 
+    def check_credentials(self, stored_key: str = "") -> None:
+        for field in (self.model, *self.modes, *self.auto_select_allowlist,
+                      *asdict(self.hotkeys).values(),
+                      *(value for mode in self.modes.values() for value in asdict(mode).values())):
+            if isinstance(field, str) and contains_credential(field, stored_key):
+                raise SensitiveSettingError("Possible credential in settings. Remove it before saving.")
+
     def validate(self) -> None:
+        self.check_credentials()
         if not self.model or not isinstance(self.model, str):
             raise ValueError("Config 'model' must be a non-empty string.")
         validate_thinking(self.model, self.thinking_level)
@@ -278,8 +287,9 @@ class AppConfig:
             hotkey_backend=str(raw.get("hotkey_backend", defaults.hotkey_backend)).lower(),
             hotkeys=hotkeys,
             modes=modes,
-            auto_select_enabled=bool(raw.get("auto_select_enabled", False)),
-            auto_select_allowlist=[str(x) for x in (raw.get("auto_select_allowlist") or [])],
+            auto_select_enabled=raw.get("auto_select_enabled") is True,
+            auto_select_allowlist=[x for x in raw["auto_select_allowlist"] if isinstance(x, str)]
+            if isinstance(raw.get("auto_select_allowlist"), list) else [],
             privacy_notice_accepted=(
                 raw.get("privacy_notice_accepted") is True
                 and raw.get("privacy_notice_version") == PRIVACY_NOTICE_VERSION
@@ -334,6 +344,7 @@ def load_config(path: Optional[Path] = None, create_if_missing: bool = True) -> 
                             "Could not import standalone settings. Using package defaults."
                         )
                     cfg.privacy_notice_accepted = False
+                    cfg.auto_select_enabled = False
                     cfg.register_launcher_shortcut = False
             save_config(cfg, cfg_path)
         return cfg, cfg_path

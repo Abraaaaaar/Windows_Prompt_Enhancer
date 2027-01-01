@@ -95,7 +95,7 @@ class FakeClipboard:
             from prompt_enhancer.clipboard import ClipboardChangedError
             raise ClipboardChangedError("Clipboard changed")
 
-    def read_unicode_text(self, *, expected_sequence=None, owner_pid=None) -> Optional[str]:
+    def read_unicode_text(self, *, expected_sequence=None, owner_pid=None, check_editor=False) -> Optional[str]:
         self._check_sequence(expected_sequence)
         return self.current_text
 
@@ -168,6 +168,9 @@ class FakeWindowInspector:
         self.paste_count = 0
         self.block_copy = False
         self.block_paste = False
+
+    def edit_selection(self, target, *, strict=False):
+        return None
 
     def capture_foreground(self) -> Optional[TargetContext]:
         return self.current_target

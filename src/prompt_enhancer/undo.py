@@ -10,7 +10,10 @@ Security & safety invariants:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import threading
+import time
+from dataclasses import dataclass, field
+from functools import wraps
 from enum import Enum
 from typing import Optional, Tuple
 
@@ -23,8 +26,8 @@ class UndoOperationState(str, Enum):
 
 @dataclass
 class UndoRecord:
-    original_draft: str
-    refined_text: str
+    original_draft: str = field(repr=False)
+    refined_text: str = field(repr=False)
     target_window_hwnd: int
     target_window_pid: int
     app_identity: str
@@ -49,16 +52,46 @@ def replacement_text(app_identity: str, selected: str, replacement: str) -> str:
     return body + end
 
 
+def _locked(method):
+    @wraps(method)
+    def checked(self, *args, **kwargs):
+        with self._lock:
+            if self._record is not None and time.monotonic() >= self._deadline:
+                self._release()
+            return method(self, *args, **kwargs)
+    return checked
+
+
 class UndoManager:
     """Maintains a single-slot volatile UndoRecord with strict verification gates."""
 
     def __init__(self) -> None:
         self._record: Optional[UndoRecord] = None
+        self._lock = threading.RLock()
+        self._deadline = 0.0
+        self._timer: Optional[threading.Timer] = None
+
+    def _release(self, state=UndoOperationState.INVALIDATED) -> None:
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+        if self._record:
+            self._record.original_draft = self._record.refined_text = ""
+            self._record.operation_state = state
+            if state != UndoOperationState.RESTORED:
+                self._record = None
+
+    def _expire(self, record):
+        with self._lock:
+            if self._record is record:
+                self._release()
 
     @property
+    @_locked
     def record(self) -> Optional[UndoRecord]:
         return self._record
 
+    @_locked
     def store(
         self,
         original_draft: str,
@@ -67,6 +100,7 @@ class UndoManager:
         target_window_pid: int,
         app_identity: str,
     ) -> UndoRecord:
+        self._release()
         self._record = UndoRecord(
             original_draft=original_draft,
             refined_text=refined_text,
@@ -75,8 +109,14 @@ class UndoManager:
             app_identity=app_identity,
             operation_state=UndoOperationState.AVAILABLE,
         )
+        lifetime = 600
+        self._deadline = time.monotonic() + lifetime
+        self._timer = threading.Timer(lifetime, self._expire, args=(self._record,))
+        self._timer.daemon = True
+        self._timer.start()
         return self._record
 
+    @_locked
     def verify_window(self, current_hwnd: int, current_pid: int) -> Tuple[bool, str]:
         if self._record is None:
             return False, "No recent refinement available to undo."
@@ -89,6 +129,7 @@ class UndoManager:
             return False, "Undo aborted: active window differs from original target."
         return True, "Target window verified."
 
+    @_locked
     def verify_text_match(self, current_text: Optional[str]) -> Tuple[bool, str]:
         if self._record is None or self._record.operation_state != UndoOperationState.AVAILABLE:
             return False, "No active undo record."
@@ -109,13 +150,14 @@ class UndoManager:
             return False, "Undo aborted: text no longer matches the refined prompt."
         return True, "Refined text verified."
 
+    @_locked
     def mark_restored(self) -> None:
-        if self._record is not None:
-            self._record.operation_state = UndoOperationState.RESTORED
+        self._release(UndoOperationState.RESTORED)
 
+    @_locked
     def invalidate(self) -> None:
-        if self._record is not None:
-            self._record.operation_state = UndoOperationState.INVALIDATED
+        self._release()
 
+    @_locked
     def clear(self) -> None:
-        self._record = None
+        self._release()

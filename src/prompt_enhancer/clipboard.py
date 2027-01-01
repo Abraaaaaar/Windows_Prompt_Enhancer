@@ -13,6 +13,7 @@ Provides:
 from __future__ import annotations
 
 import ctypes
+import re
 import time
 import uuid
 from contextlib import contextmanager
@@ -151,6 +152,17 @@ class ClipboardChangedError(ClipboardLockError):
     """The clipboard no longer belongs to this transaction."""
 
 
+def _ambiguous_editor_copy(text: str, metadata: Optional[bytes]) -> bool:
+    """Electron may wrap VS Code's JSON in Chromium's UTF-16 custom MIME data."""
+    if metadata:
+        data = metadata.replace(b"\0", b"")
+        if b"vscode-editor-data" in data or b"isFromEmptySelection" in data:
+            flags = re.findall(rb'"isFromEmptySelection"\s*:\s*(true|false)', data)
+            return flags != [b"false"]
+    # Without selection metadata a line copy is indistinguishable from selecting the EOL.
+    return text.endswith(("\n", "\r"))
+
+
 class RestoreOutcome(str, Enum):
     RESTORED = "restored"
     RESTORED_EMPTY = "restored_empty"
@@ -191,6 +203,9 @@ class TransactionalClipboard:
         self.lock_poll_interval_s = lock_poll_interval_s
         self.max_format_bytes = max_format_bytes
         self._transaction_format = win32clipboard.RegisterClipboardFormat("PromptChord.Transaction")
+        self._editor_formats = tuple(win32clipboard.RegisterClipboardFormat(name) for name in (
+            "vscode-editor-data", "Chromium Web Custom MIME Data Format",
+        ))
         self._exclusion_format_ids: Dict[str, int] = {
             name: win32clipboard.RegisterClipboardFormat(name)
             for name in _EXCLUSION_FORMAT_NAMES
@@ -325,7 +340,7 @@ class TransactionalClipboard:
             raise ClipboardChangedError("Clipboard changed. Your newer copy was preserved.")
 
     def read_unicode_text(self, *, expected_sequence: Optional[int] = None,
-                          owner_pid: Optional[int] = None) -> Optional[str]:
+                          owner_pid: Optional[int] = None, check_editor: bool = False) -> Optional[str]:
         with self._open_clipboard():
             self._require_sequence(expected_sequence)
             if owner_pid is not None:
@@ -348,6 +363,16 @@ class TransactionalClipboard:
                 return None
             try:
                 data = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+                if check_editor and isinstance(data, str):
+                    for fmt in self._editor_formats:
+                        if win32clipboard.IsClipboardFormatAvailable(fmt):
+                            raw = self._read_raw_hglobal(fmt)
+                            if not raw or _ambiguous_editor_copy(data, raw):
+                                return None
+                            break
+                    else:
+                        if _ambiguous_editor_copy(data, None):
+                            return None
                 return data if isinstance(data, str) else None
             except pywintypes.error:
                 return None

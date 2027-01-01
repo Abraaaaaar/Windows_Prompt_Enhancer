@@ -73,6 +73,8 @@ class StatusPresenter(Protocol):
 
     def show_fallback_dialog(self, reason: str, refined_text: str) -> None: ...
 
+    def confirm_auto_select(self, app: str, length: int, closing: threading.Event) -> bool: ...
+
     def request_shutdown(self) -> None: ...
 
 
@@ -162,6 +164,10 @@ class TkStatusPresenter:
         set_process_app_user_model_id()
         self.toast_position = toast_position
         self._on_copy_fallback = on_copy_fallback
+        self._withdrawn = threading.Event()
+        self._fallback_lock = threading.Lock()
+        self._pending_fallback = None
+        self._fallback_window = None
         self._icon_path = icon_path
         self._ui_thread = threading.get_ident()
         self._pending = threading.Event()
@@ -355,8 +361,8 @@ class TkStatusPresenter:
             if entered:
                 try:
                     credential_manager.set_api_key(entered)
-                except Exception as exc:
-                    error_label.configure(text=f"Could not save key: {exc}")
+                except Exception:
+                    error_label.configure(text="Could not save key. Check Windows Credential Manager.")
                     return
             elif not credential_manager.has_api_key():
                 error_label.configure(
@@ -364,6 +370,9 @@ class TkStatusPresenter:
                 )
                 return
 
+            if self._withdrawn.is_set():
+                dialog.destroy()
+                return
             config.privacy_notice_accepted = True
             accepted["ok"] = True
             dialog.destroy()
@@ -440,7 +449,79 @@ class TkStatusPresenter:
         self._enqueue(("hide_toast", ()))
 
     def show_fallback_dialog(self, reason: str, refined_text: str) -> None:
-        self._enqueue(("fallback", (reason, refined_text)))
+        with self._fallback_lock:
+            if self._withdrawn.is_set() or self._exit_requested.is_set():
+                return
+            self._pending_fallback = (reason, refined_text)
+        self._enqueue(("fallback", ()))
+
+    def withdraw_consent(self) -> None:
+        """Called on the Tk thread. A restart is required to opt back in."""
+        self._withdrawn.set()
+        with self._fallback_lock:
+            self._pending_fallback = None
+        self._close_fallback()
+
+    def _close_fallback(self) -> None:
+        win, self._fallback_window = self._fallback_window, None
+        if win is not None and win.winfo_exists():
+            win.destroy()
+
+    def _show_pending_fallback(self) -> None:
+        with self._fallback_lock:
+            pending, self._pending_fallback = self._pending_fallback, None
+        if pending and not self._withdrawn.is_set() and not self._exit_requested.is_set():
+            self._render_fallback_dialog(*pending)
+
+    def confirm_auto_select(self, app: str, length: int, closing: threading.Event) -> bool:
+        """Ask on Tk's thread. Never block the event loop or outlive shutdown."""
+        done = threading.Event()
+        approved = False
+
+        def ask():
+            if done.is_set() or closing.is_set() or self._withdrawn.is_set():
+                return
+            dialog = tk.Toplevel(self._root, bg="#17171b")
+            dialog.title("PromptChord")
+            dialog.attributes("-topmost", True)
+            dialog.resizable(False, False)
+            tk.Label(dialog, text=f"Send the entire field to Gemini?\n{app} · {length:,} characters",
+                     font=("Segoe UI", 13, "bold"), bg="#17171b", fg="white",
+                     justify="left", wraplength=420).pack(padx=24, pady=(22, 10), anchor="w")
+            tk.Label(dialog, text="This may include the whole document. Cancel if it contains\n"
+                     "private information or select a smaller passage manually.",
+                     font=("Segoe UI", 10), bg="#17171b", fg="#ddd", justify="left").pack(padx=24)
+
+            def finish(allow=False):
+                nonlocal approved
+                dialog.destroy()
+                approved = allow
+                done.set()
+
+            def poll():
+                if done.is_set() or closing.is_set() or self._withdrawn.is_set():
+                    finish()
+                else:
+                    dialog.after(100, poll)
+
+            dialog.protocol("WM_DELETE_WINDOW", finish)
+            dialog.bind("<Escape>", lambda _: finish())
+            tk.Button(dialog, text="Send entire field", command=lambda: finish(True)).pack(
+                side="right", padx=(8, 24), pady=20)
+            cancel = tk.Button(dialog, text="Cancel", command=finish, default="active")
+            cancel.pack(side="right")
+            cancel.bind("<Return>", lambda _: finish())
+            cancel.focus_set()
+            poll()
+
+        self.schedule_callback(ask)
+        for _ in range(300):
+            if closing.is_set() or self._withdrawn.is_set():
+                break
+            if done.wait(0.1):
+                return approved and not closing.is_set() and not self._withdrawn.is_set()
+        done.set()
+        return False
 
     def schedule_setup_dialog(
         self,
@@ -611,8 +692,12 @@ class TkStatusPresenter:
             self._toast_win = None
 
     def _render_fallback_dialog(self, reason: str, refined_text: str) -> None:
+        self._close_fallback()
         self._destroy_toast()
         win = ctk.CTkToplevel(self._root)
+        self._fallback_window = win
+        win.protocol("WM_DELETE_WINDOW", self._close_fallback)
+        win.after(600_000, self._close_fallback)
         win.title("Refined Prompt — Manual Insertion")
         win.geometry("660x480")
         win.minsize(520, 380)
@@ -677,7 +762,7 @@ class TkStatusPresenter:
 
         status_lbl = ctk.CTkLabel(
             footer,
-            text="Copy the refined prompt and paste it manually when ready.",
+            text="Copy manually within 10 minutes.",
             font=ctk.CTkFont(family=TYPOGRAPHY.sans_family, size=TYPOGRAPHY.size_caption),
             text_color=COLORS.text_muted,
         )
@@ -686,6 +771,8 @@ class TkStatusPresenter:
         copy_btn_ref: dict[str, Optional[ctk.CTkButton]] = {"btn": None}
 
         def copy_and_confirm() -> None:
+            if self._withdrawn.is_set() or self._exit_requested.is_set():
+                return
             content = text_area.get("1.0", "end-1c")
             if self._on_copy_fallback is not None:
                 self._on_copy_fallback(content)
@@ -700,7 +787,7 @@ class TkStatusPresenter:
         ctk.CTkButton(
             footer,
             text="Close",
-            command=win.destroy,
+            command=self._close_fallback,
             width=88,
             height=34,
             corner_radius=RADIUS.sm,
@@ -744,8 +831,11 @@ class TkStatusPresenter:
                     elif action == "hide_toast":
                         self._destroy_toast()
                     elif action == "fallback":
-                        self._render_fallback_dialog(*args)
+                        self._show_pending_fallback()
                     elif action == "setup":
+                        if self._withdrawn.is_set():
+                            self.show_toast("Restart PromptChord to review consent.", level="info")
+                            continue
                         cfg, cred_mgr, on_saved = args
                         if self.show_first_run_setup(cfg, cred_mgr, force_show=True) and on_saved:
                             on_saved()
@@ -753,6 +843,7 @@ class TkStatusPresenter:
                         (fn,) = args
                         fn()
                     elif action == "shutdown":
+                        self.withdraw_consent()
                         self._stopped = True
                         self._destroy_toast()
                         self._root.quit()

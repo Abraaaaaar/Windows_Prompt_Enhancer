@@ -13,6 +13,7 @@ from typing import List, Optional
 from prompt_enhancer.clipboard import TransactionalClipboard
 from prompt_enhancer.config import AppConfig, load_config, save_config
 from prompt_enhancer.credentials import CredentialManager, configure_safe_logging
+from prompt_enhancer.sensitive import SensitiveSettingError
 from prompt_enhancer.dashboard import DashboardWindow
 from prompt_enhancer.hotkeys import PynputHotkeyBackend, create_hotkey_backend
 from prompt_enhancer.launcher import (
@@ -106,6 +107,7 @@ class PromptEnhancerApp:
             session_stats=self.session_stats,
             get_pipeline_state=lambda: self.pipeline.state.value if self.pipeline else "IDLE",
             on_apply_config=self.apply_config,
+            on_withdraw=self._withdraw_consent,
             on_toggle_pause=lambda: self._dispatch_async(self.pipeline.toggle_pause),  # type: ignore[union-attr]
             on_list_models=self.llm_engine.list_available_models,
             on_open_config_file=self._open_config_file,
@@ -160,7 +162,17 @@ class PromptEnhancerApp:
 
     def apply_config(self, new_config: AppConfig) -> None:
         """Validate, save, and hot-reload runtime config and global hotkeys without restarting."""
+        # Only the explicit onboarding flow may grant consent. A dashboard
+        # settings copy can predate a withdrawal.
+        if not self.config.privacy_notice_accepted:
+            new_config.privacy_notice_accepted = False
         new_config.validate()
+        if new_config.modes != self.config.modes or new_config.model != self.config.model:
+            try:
+                stored_key = self.credential_manager.get_api_key()
+            except Exception:
+                raise ValueError("Cannot verify credentials. Check Windows Credential Manager.") from None
+            new_config.check_credentials(stored_key or "")
         save_config(new_config, self.config_path)
 
         backend_changed = new_config.hotkey_backend != self.config.hotkey_backend
@@ -195,6 +207,13 @@ class PromptEnhancerApp:
             new_config.hotkey_backend,
             len(new_config.modes),
         )
+
+    def _withdraw_consent(self) -> None:
+        self.config.privacy_notice_accepted = False
+        if self.pipeline:
+            self.pipeline.withdraw_consent()
+        if self.presenter:
+            self.presenter.withdraw_consent()
 
     def _open_setup_from_tray(self) -> None:
         if self.presenter is None:
@@ -239,7 +258,7 @@ class PromptEnhancerApp:
                 self.tray.refresh_menu()
 
     def _copy_fallback_text(self, text: str) -> None:
-        self.clipboard.write_text(text, exclude_from_history=False)
+        self.clipboard.write_text(text, exclude_from_history=True)
 
     def _dispatch_async(self, fn) -> None:
         threading.Thread(target=fn, daemon=True).start()
@@ -471,7 +490,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if package_family() and (args.install_launcher or args.uninstall_launcher or args.desktop_shortcut):
         parser.error("Windows manages shortcuts for the packaged application.")
 
-    config, cfg_path = load_config(args.config)
+    try:
+        config, cfg_path = load_config(args.config)
+    except SensitiveSettingError:
+        message = "Possible credential in config.json. Remove it from settings before starting PromptChord."
+        if args.print_config:
+            print(message)
+        else:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, message, "PromptChord", 0x10)
+        return 1
 
     if args.print_config:
         print(f"# Config path: {cfg_path}")

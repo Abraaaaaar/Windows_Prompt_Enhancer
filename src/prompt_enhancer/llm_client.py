@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 from prompt_enhancer.config import DEFAULT_GENERAL_SYSTEM_PROMPT, AppConfig, ModeDefinition
 from prompt_enhancer.model_capabilities import validate_thinking
 from prompt_enhancer.credentials import CredentialManager, CredentialNotConfiguredError
+from prompt_enhancer.sensitive import contains_credential
 
 class PromptEnhancerError(RuntimeError):
     """Base error raised by the prompt enhancement engine."""
@@ -68,6 +69,50 @@ class EnhancementResult:
     latency_ms: float
     prompt_tokens: int = 0
     output_tokens: int = 0
+
+
+def _check_safety_ratings(item) -> None:
+    ratings = getattr(item, "safety_ratings", None)
+    if ratings is None:
+        return
+    if not isinstance(ratings, (list, tuple)):
+        raise OutputValidationError("Invalid safety metadata. Original text unchanged.")
+    for rating in ratings:
+        probability = getattr(rating, "probability", None)
+        if (getattr(rating, "blocked", False)
+                or getattr(probability, "value", probability) in ("MEDIUM", "HIGH")):
+            raise OutputValidationError("Gemini safety check failed. Original text unchanged.")
+
+
+def _completed_text(response) -> str:
+    """Only the visible text of a single completed rewrite may reach the editor."""
+    feedback = getattr(response, "prompt_feedback", None)
+    reason = getattr(feedback, "block_reason", None)
+    if reason is not None and getattr(reason, "value", reason) != "BLOCKED_REASON_UNSPECIFIED":
+        raise OutputValidationError("Gemini blocked this request. Original text unchanged.")
+    _check_safety_ratings(feedback)
+    candidates = getattr(response, "candidates", None)
+    if not isinstance(candidates, (list, tuple)) or len(candidates) != 1:
+        raise OutputValidationError("Expected one complete rewrite. Original text unchanged.")
+    candidate = candidates[0]
+    finish = getattr(candidate, "finish_reason", None)
+    if getattr(finish, "value", finish) != "STOP":
+        raise OutputValidationError("Gemini did not finish normally. Original text unchanged.")
+    _check_safety_ratings(candidate)
+    parts = getattr(getattr(candidate, "content", None), "parts", None)
+    if not isinstance(parts, (list, tuple)) or not parts:
+        raise OutputValidationError("Gemini returned no text. Original text unchanged.")
+    visible = []
+    for part in parts:
+        text = getattr(part, "text", None)
+        if not isinstance(text, str) or any(getattr(part, name, None) is not None for name in (
+            "inline_data", "file_data", "function_call", "function_response", "tool_call",
+            "tool_response", "executable_code", "code_execution_result",
+        )):
+            raise OutputValidationError("Unexpected response format. Original text unchanged.")
+        if not getattr(part, "thought", False):
+            visible.append(text)
+    return "".join(visible)
 
 
 def build_thinking_config(
@@ -198,6 +243,8 @@ class PromptEnhancementEngine:
     def validate_output(self, text: Optional[str]) -> str:
         if not isinstance(text, str) or not text.strip():
             raise OutputValidationError("Gemini returned an empty response.")
+        if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text):
+            raise OutputValidationError("Invalid control characters. Original text unchanged.")
         cleaned = text.strip()
         if len(cleaned) > self.config.max_output_length:
             raise OutputValidationError(
@@ -214,12 +261,12 @@ class PromptEnhancementEngine:
         # Hot reload replaces the config object. Keep the validated pair for every attempt.
         cfg = self.config
         if mode_id not in cfg.modes:
-            raise ValueError(f"Unknown enhancement mode '{mode_id}'.")
+            raise InputValidationError("Unknown enhancement mode.")
         mode: ModeDefinition = cfg.modes[mode_id]
 
         validated_draft = self.validate_input(draft)
-        for text in (validated_draft, mode.system_prompt):
-            if re.search(r"AIza[\w-]{30,}|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", text):
+        for text in (validated_draft, mode.system_prompt, cfg.model):
+            if contains_credential(text):
                 raise InputValidationError("Possible secret detected. Remove it before refining.")
         try:
             thinking_cfg = build_thinking_config(cfg.model, cfg.thinking_level)
@@ -231,7 +278,7 @@ class PromptEnhancementEngine:
         except CredentialNotConfiguredError as exc:
             raise AuthenticationError(str(exc)) from exc
 
-        if api_key and (api_key in validated_draft or api_key in mode.system_prompt):
+        if api_key and any(api_key in text for text in (validated_draft, mode.system_prompt, cfg.model)):
             raise InputValidationError("Remove your Gemini key from the text or mode instructions.")
         client = self._client_factory(api_key, cfg.request_timeout_seconds)
         sdk = load_sdk()
@@ -304,15 +351,9 @@ class PromptEnhancementEngine:
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         self._require_consent()
-        feedback = getattr(response, "prompt_feedback", None)
-        reason = getattr(feedback, "block_reason", None)
-        if reason and getattr(reason, "value", reason) != "BLOCKED_REASON_UNSPECIFIED":
-            raise OutputValidationError("Gemini blocked this request. Original text unchanged.")
-        for candidate in getattr(response, "candidates", None) or ():
-            finish = getattr(candidate, "finish_reason", None)
-            if finish and getattr(finish, "value", finish) != "STOP":
-                raise OutputValidationError("Gemini stopped early. Original text unchanged.")
-        refined = self.validate_output(getattr(response, "text", None))
+        refined = self.validate_output(_completed_text(response))
+        if contains_credential(refined, api_key):
+            raise OutputValidationError("Possible credential in response. Original text unchanged.")
         if built_in_general:
             validate_general_rewrite(validated_draft, refined)
         usage = getattr(response, "usage_metadata", None)
@@ -336,7 +377,14 @@ class PromptEnhancementEngine:
         client = self._client_factory(api_key, self.config.request_timeout_seconds)
         names: List[str] = []
         self._require_consent()
-        for model in client.models.list():
+        models = iter(client.models.list())
+        while True:
+            # Advancing the SDK iterator can issue another page request.
+            self._require_consent()
+            try:
+                model = next(models)
+            except StopIteration:
+                break
             self._require_consent()
             raw_name = str(getattr(model, "name", "") or "")
             bare = raw_name.removeprefix("models/")
@@ -346,4 +394,5 @@ class PromptEnhancementEngine:
                 continue
             if "gemini" in bare.lower():
                 names.append(bare)
+        self._require_consent()
         return sorted(set(names))

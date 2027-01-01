@@ -1,8 +1,8 @@
 # PromptChord privacy notice
 
-Draft for publisher review · Notice version 2
+Publisher: Abrar Labib · Notice version 3 · Pending publication
 
-PromptChord uses Google Gemini to rewrite text for adults working in
+PromptChord uses Google Gemini to rewrite text for adults aged 18+ working in
 professional or business settings. Use it only in a [supported region](https://ai.google.dev/gemini-api/docs/available-regions).
 The EEA, Switzerland and the UK require paid Gemini services. You supply your
 own API key and are responsible for any provider charges.
@@ -10,9 +10,14 @@ own API key and are responsible for any provider charges.
 ## What leaves your device
 
 When you trigger a refinement, the desktop app uses the clipboard to read the
-selection. If you enable auto-select for an application, the app can select and
-send the entire focused field or document when it cannot capture a selection.
-Check the active window and selection before using a shortcut.
+selection. Check the window and highlight just the text you want to send.
+Some editors copy a whole line without a selection. PromptChord checks for
+known cases but cannot verify the selection in every application.
+
+Auto-select is off by default. If you enable it and list an app, PromptChord
+asks each time it detects an empty selection in a supported field. The dialog
+shows the app and length. Choosing **Send entire field** can send a whole
+document. Cancel or let the dialog time out to stop the operation.
 
 The app sends the draft, rewriting instructions, selected mode's system prompt
 (including any custom instructions), model and generation settings to Google
@@ -47,13 +52,30 @@ See also [Google's privacy policy](https://policies.google.com/privacy).
   Use **Open config.json** to inspect your settings. A packaged installation can
   copy settings from a standalone installation once, leaving the original intact.
   Review and remove unwanted custom modes and allowlist entries in the dashboard.
-- Drafts and responses are used in memory for editing and undo. Session counters
-  reset on exit. The app does not maintain a disk history of rewrites. Other apps,
-  clipboard history or sync, and the destination document may retain copies.
-  Closing the app cannot delete those copies.
-- **Safety & system → Withdraw consent** stops new Gemini requests. Restart and
-  review setup to opt back in. Withdrawal cannot recall earlier submissions.
-  Remove the stored key separately before uninstalling if desired.
+- PromptChord temporarily holds a copy of supported clipboard formats in memory.
+  It clears the captured draft from the clipboard before contacting Gemini and
+  attempts to restore the previous contents if you have not copied something
+  else. Some formats cannot be restored. PromptChord requests Windows history
+  and cloud sync exclusions for its own writes. Other apps, the original copy,
+  clipboard tools and the destination document may retain data. A manual copy
+  remains on the clipboard until replaced or cleared.
+- PromptChord keeps the latest eligible original and rewrite in memory for
+  up to 10 minutes for undo. Successful undo, a newer replacement, withdrawal
+  or exit releases that text. A manual insertion dialog closes after 10 minutes
+  or sooner if dismissed, replaced or consent is withdrawn. Session counters
+  reset on exit. The app does not maintain a disk history of rewrites.
+- **Safety & system → Withdraw consent** stops new Gemini requests and clears
+  undo and pending results. It cannot recall earlier submissions or reverse an
+  edit already made. Restart and review setup to opt back in. If settings
+  cannot be saved, withdrawal applies only for the session. Remove the stored
+  key separately before uninstalling if desired.
+
+## Website visits
+
+The [PromptChord website](https://abraaaaaar.github.io/Prompt_Chord/) uses
+[GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages).
+GitHub logs visitor IP addresses for security. The website's examples run in
+your browser without sending text to Gemini.
 
 ## Reporting and contact
 

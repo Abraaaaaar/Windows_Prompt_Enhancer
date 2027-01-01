@@ -15,9 +15,16 @@ from spikes import prompt_benchmark
 from tests.test_phase1_phase2 import _make_pipeline
 
 
+def completed(output):
+    from google.genai import types
+    return types.GenerateContentResponse(candidates=[
+        types.Candidate(finish_reason="STOP", content=types.Content(parts=[types.Part(text=output)]))
+    ])
+
+
 def engine_for(cfg, output):
     cfg.privacy_notice_accepted = True
-    generate = Mock(return_value=SimpleNamespace(text=output))
+    generate = Mock(return_value=completed(output))
     client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
     creds = Mock()
     creds.require_api_key.return_value = "dummy"
@@ -95,7 +102,7 @@ def test_rejected_reply_preserves_external_copy_and_previous_undo():
 
     def concurrent_copy(**kwargs):
         cb.simulate_external_copy("New user copy")
-        return SimpleNamespace(text="What color would you like?")
+        return completed("What color would you like?")
 
     generate.side_effect = concurrent_copy
     target.copy_responses = ["Change the color"]

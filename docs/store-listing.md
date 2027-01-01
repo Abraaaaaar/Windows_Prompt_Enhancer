@@ -2,17 +2,17 @@
 
 ## Short description
 
-Select a rough draft and press a shortcut to rewrite it with live Gemini AI in your desktop editor. Bring your own eligible Gemini API key. For professional use by adults 18 and older.
+Rewrite selected text in Windows apps with Gemini AI. For professionals aged 18+ with an eligible Gemini API key.
 
 ## Description
 
-Turn a rough idea into a clearer prompt without leaving your editor. Select the text and press Ctrl+Alt+P for a concise rewrite. For a structured brief with a goal, context, constraints and acceptance criteria, use Ctrl+Alt+C.
+Polish a work email or turn a rough idea into a structured prompt without leaving your editor. Highlight the text in a supported Windows app. Press Ctrl+Alt+P for General mode to improve the writing while preserving its purpose. Press Ctrl+Alt+C for Detailed mode to organize a prompt into a goal, context, constraints and acceptance criteria.
 
-PromptChord uses live generative AI from Google Gemini. When the selection and window still match, the rewrite can replace your selection automatically. Check the result before using it. If a replacement is unsafe, the app can offer the rewrite for manual insertion. Use Ctrl+Alt+Z to undo the last eligible replacement.
+PromptChord uses live generative AI from Google Gemini. The rewrite can replace your selection automatically. Review it for mistakes or inappropriate content. If the window or text changes, PromptChord may offer manual insertion for up to 10 minutes. To undo the latest eligible replacement, select the rewritten text in the original window and press Ctrl+Alt+Z within 10 minutes.
 
-Create custom modes, assign shortcuts and pause processing from the system tray. Automatic selection is off by default. If you enable it for an app, a shortcut may select and send the entire focused field or document when there is no selection.
+Create custom modes, assign shortcuts and pause processing from the system tray. Auto-select is off by default. When enabled for a listed app, it asks each time before selecting and sending a whole supported field. This could include an entire document. Always check the selection. Some editors copy an entire line if nothing is highlighted.
 
-Refinement sends your text and mode instructions to Google. Do not submit personal information, secrets or confidential content. You can withdraw consent, remove your stored key and report inappropriate AI output under Safety & system. Reports open a public GitHub form after confirmation. Never include sensitive content.
+PromptChord uses the Windows clipboard and sends your text and mode instructions to Google. Other apps or clipboard history may retain copies. Do not submit personal information, secrets or confidential content. Under Safety & system, you can withdraw consent, remove your stored key or report inappropriate AI output. Withdrawal clears pending results and undo history. It cannot recall data already sent. Reports open a public GitHub form after confirmation. Never include sensitive content.
 
 Requires internet access and your own eligible Gemini API key. Google may charge for usage. For professional or business use by adults 18 and older in supported regions. Paid Gemini API service is required in the EEA, Switzerland and the UK.
 
@@ -36,13 +36,18 @@ prompt editor, prompt rewriting, keyboard shortcuts, text refinement, desktop pr
 2. Edit mode instructions and assign a shortcut to a custom mode.
 3. Configure keyboard shortcuts and request limits.
 4. Manage your API key, optional auto-selection, consent and AI reports.
+5. Compare a rough draft with the rewritten text.
+6. Refine selected text inside another Windows app.
 
 ## Publisher review only
 
 Support contact for Partner Center — support.promptchord@gmail.com
 
-Suggested category **Productivity**. Target **PC, Windows x64**. Proposed initial listing
-**Free, direct link only**, subject to eligibility and publisher approval. A shared link
-does not restrict access to invited users. Leave markets and publication timing
-unconfirmed until the distribution review is complete. Do not copy this section
-into the public listing.
+Privacy URL — https://abraaaaaar.github.io/Prompt_Chord/privacy/index.html
+
+Suggested category **Productivity**. Target **PC, Windows x64**, Windows 10 build
+19041 or later. The last reported draft was free, public and discoverable with
+189 selected markets. Verify the actual saved list, future-market setting and
+audience eligibility before submission. Confirm the six captions match the
+uploaded images in order. Keep certification on hold. Exclude this section from
+the customer-facing description.

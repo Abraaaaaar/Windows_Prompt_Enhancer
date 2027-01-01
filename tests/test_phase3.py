@@ -18,6 +18,7 @@ from prompt_enhancer.llm_client import EnhancementResult
 from prompt_enhancer.pipeline import PipelineState, RefinementPipeline
 from prompt_enhancer.tray import TrayController, create_tray_icon_image, save_app_ico
 from prompt_enhancer.undo import UndoManager
+from prompt_enhancer.window_inspector import EditSelection
 from tests.test_phase1_phase2 import (
     FakeClipboard,
     FakeLLMEngine,
@@ -27,6 +28,37 @@ from tests.test_phase1_phase2 import (
 )
 
 
+@pytest.mark.parametrize("case", [
+    "normal", "password", "readonly", "disabled", "masked", "browser", "timeout", "wrong_pid",
+])
+def test_auto_select_native_field_checks(monkeypatch, case):
+    from types import SimpleNamespace
+    from prompt_enhancer import window_inspector as native
+
+    target = _make_target()
+    inspector = object.__new__(native.WindowInspector)
+    monkeypatch.setattr(inspector, "is_same_foreground", lambda _: True)
+
+    def focus(thread, pointer):
+        pointer._obj.active = target.hwnd
+        pointer._obj.focus = 303
+        return True
+
+    def message(hwnd, code, *args):
+        return (case != "timeout", {0xD2: int(case == "masked"), 0x0E: 8, 0xB0: 0}[code])
+
+    style = {"password": 0x20, "readonly": 0x800, "disabled": 0x08000000}.get(case, 0)
+    monkeypatch.setattr(native, "_user32", SimpleNamespace(GetGUIThreadInfo=focus))
+    monkeypatch.setattr(native.win32process, "GetWindowThreadProcessId",
+                        lambda _: (1, 999 if case == "wrong_pid" else target.pid))
+    monkeypatch.setattr(native.win32gui, "GetClassName", lambda _: "Chrome" if case == "browser" else "Edit")
+    monkeypatch.setattr(native.win32gui, "GetWindowLong", lambda *_: style)
+    monkeypatch.setattr(native.win32gui, "SendMessageTimeout", message)
+    assert inspector.edit_selection(target) == (EditSelection(303, 0, 0, 8) if case == "normal" else None)
+    if case in {"password", "readonly", "disabled", "masked", "timeout"}:
+        assert inspector.edit_selection(target, strict=True).length < 0
+
+
 class SelectAllTrackingInspector(FakeWindowInspector):
     """Extends FakeWindowInspector with opt-in Ctrl+A tracking."""
 
@@ -34,6 +66,13 @@ class SelectAllTrackingInspector(FakeWindowInspector):
         super().__init__(clipboard, target)
         self.whole_field_text = whole_field_text
         self.select_all_count = 0
+        self.empty_selection = False
+
+    def edit_selection(self, target, *, strict=False):
+        if not self.empty_selection:
+            return None
+        n = len(self.whole_field_text)
+        return EditSelection(42, 0, n if self.select_all_count else 0, n)
 
     def send_select_all(self, *, guard=None) -> int:
         if guard and not guard():
@@ -131,8 +170,10 @@ def test_auto_select_works_only_for_allowlisted_app_when_empty_and_skips_when_hi
     assert wi.select_all_count == 0
     assert wi.paste_history == ["Refined(general): only highlighted sentence"]
 
-    # 2. Empty selection in allowlisted app -> uses opt-in Ctrl+A fallback cleanly
-    wi.copy_responses = [None]
+    # 2. Native empty selection and per-operation approval are both required.
+    wi.empty_selection = True
+    wi.copy_responses = ["ENTIRE DOCUMENT"]  # Independent pre-paste recheck.
+    pipeline.presenter.confirm_auto_select = lambda app, size, closing: True
     outcome2 = pipeline.refine_selection("general")
     assert outcome2.status == "replaced"
     assert wi.select_all_count == 1
@@ -143,6 +184,54 @@ def test_auto_select_works_only_for_allowlisted_app_when_empty_and_skips_when_hi
     undo_res = pipeline.trigger_undo()
     assert undo_res.status == "undo_text_mismatch"
     assert wi.select_all_count == 1  # unchanged!
+
+
+@pytest.mark.parametrize("case", [
+    "unknown", "selected_timeout", "cancel", "consent", "disable", "unlist",
+    "clipboard", "shutdown", "focus", "changed_length", "too_long", "field_swap",
+])
+def test_auto_select_fails_closed(case):
+    p, cfg, cb, wi, llm, _, presenter = _make_phase3_pipeline(
+        auto_select_enabled=True, allowlist=["notepad.exe"], whole_field_text="draft"
+    )
+    wi.empty_selection = case != "unknown"
+    prompts = []
+    if case == "selected_timeout":
+        wi.edit_selection = lambda target, **kw: EditSelection(42, 0, 3, 5)
+    if case == "too_long":
+        cfg.max_input_length = 3
+
+    def confirm(app, length, closing):
+        prompts.append((app, length))
+        if case == "consent":
+            cfg.privacy_notice_accepted = False
+        elif case == "disable":
+            cfg.auto_select_enabled = False
+        elif case == "unlist":
+            cfg.auto_select_allowlist.clear()
+        elif case == "clipboard":
+            cb.simulate_external_copy("new clipboard")
+        elif case == "shutdown":
+            p.begin_shutdown()
+        elif case == "focus":
+            wi.current_target = _make_target(hwnd=44)
+        elif case == "changed_length":
+            wi.whole_field_text = "changed"
+        elif case == "field_swap":
+            wi.edit_selection = lambda target: EditSelection(55, 0, 0, 5)
+        return case != "cancel"
+
+    presenter.confirm_auto_select = confirm
+    assert p.refine_selection("general").status == "capture_failed"
+    assert not llm.calls and not wi.paste_history and not wi.select_all_count
+    assert prompts == ([] if case in {"unknown", "selected_timeout", "too_long"}
+                       else [("notepad.exe", 5)])
+    assert cb.read_unicode_text() == ("new clipboard" if case == "clipboard" else "Existing user clipboard")
+
+
+def test_malformed_auto_select_settings_are_not_consent():
+    cfg = AppConfig.from_dict({"auto_select_enabled": "false", "auto_select_allowlist": {"browser.exe": 1}})
+    assert not cfg.auto_select_enabled and not cfg.auto_select_allowlist
 
 
 # ---------------------------------------------------------------------------

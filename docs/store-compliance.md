@@ -1,15 +1,17 @@
 # Store submission review
 
-This is a checklist for the publisher. No Store declarations have been filed.
+This checklist is for the publisher. The Partner Center submission is in draft.
 
-## Phase 6 handoff
+## Phase 8G handoff
 
-**Hold submission.** The local 1.0.0.0 x64 MSIX uses a test publisher.
-The application source version remains 0.1.0. Do not upload the provisional
-file or the review ZIP. Confirm the proposed package version and compare with
-any previous Store version first.
+**Hold submission.** The validated 1.0.0.0 x64 candidate for AbrarLabib.PromptChord
+predates Phase 8. Rebuild and verify the replacement in Phase 8H. Do not use
+the provisional package. Check the version before replacing the draft package.
+Publish the approved version 3 privacy text in the separate website repository
+and verify the [public URL](https://abraaaaaar.github.io/Prompt_Chord/privacy/index.html).
+The version 2 page and the previously uploaded MSIX do not describe this build.
 
-- Verify the developer account, reserve PromptChord, and confirm rights to the
+- Verify the reserved PromptChord identity and confirm rights to the
   name, artwork, bundled dependencies and redistribution. Review the proprietary
   end-user terms separately with the publisher.
 - Use [listing copy](store-listing.md) and [reviewer notes](store-reviewer-notes.md)
@@ -32,27 +34,21 @@ The build checks the local format and rejects known placeholders. Only Partner
 Center can confirm ownership. Changing the identity creates a separate package
 family and a different settings folder.
 
-From the repository root, using the project's virtual environment and SDK:
+From the repository root, first follow [the release environment instructions](release-environment.md).
+Use that verified environment and the Windows SDK for both steps.
 
 ```powershell
-.venv\Scripts\python.exe scripts\build_exe.py --onedir
+$env:PYTHONPATH = (Resolve-Path src).Path
+build\phase8f\Scripts\python.exe scripts\build_exe.py --release --onedir
 if ($LASTEXITCODE) { throw "Desktop build failed" }
-.venv\Scripts\python.exe scripts\build_msix.py --makeappx build\sdk\bin\10.0.26100.0\x64\makeappx.exe --package-version 1.0.0.0 --store-identity build\store-identity.json
+build\phase8f\Scripts\python.exe scripts\build_msix.py --makeappx build\sdk\bin\10.0.26100.0\x64\makeappx.exe --package-version 1.0.0.0 --store-identity build\store-identity.json
 if ($LASTEXITCODE) { throw "MSIX build failed" }
 ```
 
 Verify the candidate manifest, new checksum, declared publisher and restricted
 capability before review. These commands do not submit or install anything.
 
-## Suggested listing disclosure
-
-PromptChord uses live generative AI from Google Gemini to rewrite
-selected text in desktop apps. The result can replace your selection. Review
-the output for errors. Optional auto-select may submit the entire focused field
-in apps you choose. Requires internet access and your own eligible Gemini API
-key. Charges may apply. Intended for professional or business use by adults
-18 and older in supported markets. Paid API service required in the EEA,
-Switzerland and UK. Do not submit personal or confidential information.
+Use the [English listing](store-listing.md) as the source for Store copy.
 
 ## Decisions before distribution
 
