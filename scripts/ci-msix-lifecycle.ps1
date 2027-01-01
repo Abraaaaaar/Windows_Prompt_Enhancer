@@ -87,7 +87,57 @@ public static class PackagedProbe {
             throw 'Packaged CLI returned an error.'
         }
     }
-    return [PackagedProbe]::Dpi
+    return [pscustomobject]@{ ProcessId=$processId; Dpi=[PackagedProbe]::Dpi }
+}
+
+function Get-ChildEvidence($Events, [uint32]$RootId, [uint32]$ControlId) {
+    $root = @($Events | Where-Object { $_.ProcessID -eq $RootId })
+    $control = @($Events | Where-Object { $_.ProcessID -eq $ControlId })
+    if ($root.Count -ne 1 -or $root[0].ProcessName -ne 'PromptChord.exe' -or
+        $control.Count -ne 1 -or $control[0].ParentProcessID -ne $PID -or
+        $control[0].ProcessName -ne 'hostname.exe' -or
+        $control[0].TIME_CREATED -lt $root[0].TIME_CREATED) {
+        return 'inconclusive (missing or ambiguous event)'
+    }
+    $children = @($Events | Where-Object {
+        $_.ParentProcessID -eq $RootId -and $_.TIME_CREATED -ge $root[0].TIME_CREATED
+    })
+    $shells = @($children | Where-Object { $_.ProcessName -in 'cmd.exe','powershell.exe','pwsh.exe' })
+    return "direct children $($children.Count), command shells $($shells.Count)"
+}
+
+function Invoke-MonitoredProbe($ApplicationId, $FullName) {
+    $source = [guid]::NewGuid().ToString()
+    $registered = $false
+    $evidence = 'inconclusive (monitor unavailable)'
+    try {
+        try {
+            # Subscribe before COM activation so short-lived children are visible.
+            Register-WmiEvent -Query 'SELECT * FROM Win32_ProcessStartTrace' -SourceIdentifier $source -ErrorAction Stop | Out-Null
+            $registered = $true
+        } catch { $registered = $false }
+        $probe = Start-PackagedProbe $ApplicationId $FullName
+        if ($registered) {
+            try {
+                # A separate known child of this PowerShell process checks delivery.
+                $control = Start-Process "$env:SystemRoot\System32\hostname.exe" -WindowStyle Hidden -PassThru -ErrorAction Stop
+                if (!$control.WaitForExit(5000) -or $control.ExitCode -ne 0) { throw 'Control failed' }
+                for ($i=0; $i -lt 10; $i++) {
+                    Start-Sleep -Milliseconds 500
+                    $events = @(Get-Event -SourceIdentifier $source -ErrorAction SilentlyContinue |
+                        ForEach-Object { $_.SourceEventArgs.NewEvent })
+                    $evidence = Get-ChildEvidence $events $probe.ProcessId $control.Id
+                    if ($i -ge 2 -and $evidence -like 'direct children*') { break }
+                }
+            } catch { $evidence = 'inconclusive (control or event read failed)' }
+        }
+        return [pscustomobject]@{ Dpi=$probe.Dpi; Evidence=$evidence }
+    } finally {
+        if ($registered) {
+            Unregister-Event -SourceIdentifier $source
+            Remove-Event -SourceIdentifier $source -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Get-InstalledManifestEvidence([string]$InstallLocation) {
@@ -146,7 +196,9 @@ function Test-ProvisionalPackage([string]$PackagePath) {
         $stage = 'InstalledEXE'
         $results.InstalledEXE = Get-InstalledManifestEvidence $pkg.InstallLocation
         $stage = 'Activation'
-        $results.ProcessDPI = Start-PackagedProbe "$($pkg.PackageFamilyName)!$($app.Id)" $pkg.PackageFullName
+        $probe = Invoke-MonitoredProbe "$($pkg.PackageFamilyName)!$($app.Id)" $pkg.PackageFullName
+        $results.ProcessDPI = $probe.Dpi
+        $results.ProcessTrace = $probe.Evidence
         $settings = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($settings.privacy_notice_accepted -isnot [bool] -or $settings.privacy_notice_accepted -or
             $settings.auto_select_enabled -isnot [bool] -or $settings.auto_select_enabled) {
@@ -156,6 +208,10 @@ function Test-ProvisionalPackage([string]$PackagePath) {
         $stage = 'WACK'
         Invoke-PackageWack $pkg.PackageFullName $pkg.InstallLocation
         $results.WACK = 'passed'
+        if ($results.ProcessTrace -ne 'direct children 0, command shells 0') {
+            $stage = 'ChildVerification'
+            throw 'Packaged CLI child-process check did not pass.'
+        }
         if ($results.ProcessDPI -ne 'PerMonitorV2') {
             $stage = 'DpiVerification'
             throw 'Installed process PMv2 not established.'

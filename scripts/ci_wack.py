@@ -131,6 +131,20 @@ def launch_evidence(message):
     refs = [label for label in references if mentioned(label)]
     refs.extend(label[:-4] + " (bare)" for label in references if label.endswith(".exe")
                 and re.search(r"(?<![\w.])" + re.escape(label[:-4]) + r"(?!\w|\.exe\b)", text))
+    if not refs:
+        # Match only the reported target, never ordinary prose like "at" or "control".
+        targets = ("alg arp at cmd control convert curl dwm edit expand fc find ftp ism locator "
+                   "mmc mrt net osk psr reg sc sfc tar timeout vds verifier wpr charmap choice "
+                   "compact help label print recover replace setx shutdown sort where winver wsl "
+                   "explorer iexplore bash sh python pythonw java msbuild netsh wmic runas "
+                   "schtasks pwsh javascript vbscript").split()
+        match = re.search(r"""blocked executable reference to\s+["'‘“]?([a-z0-9_-]+)(\.exe)?(?=["'’”\s]|[.]?$)""", text)
+        if match and match[1] in targets:
+            refs.append(match[1] + (".exe" if match[2] else " (bare)"))
+        elif "blocked executable" in text:
+            refs.append("unmapped blocked target")
+        elif "launch process" in text:
+            refs.append("unmapped launch API")
     return f"{labels(components)} / {'+'.join(refs) or 'unknown'}"
 
 

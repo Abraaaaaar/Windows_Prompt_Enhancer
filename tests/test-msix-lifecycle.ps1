@@ -29,9 +29,37 @@ function Start-PackagedProbe($ApplicationId, $FullName) {
     if ($ApplicationId -cne 'fixture_family!PromptEnhancer') { throw 'Unexpected AUMID' }
     if ($case -eq 'blocked') { throw 'Simulated activation failure' }
     $state.activated = $true
-    if ($case -eq 'earlyexit') { return 'process unavailable' }
-    if ($case -eq 'unaware') { return 'unaware' }
-    return 'PerMonitorV2'
+    $dpi = switch ($case) {
+        'earlyexit' { 'process unavailable' }
+        'unaware' { 'unaware' }
+        default { 'PerMonitorV2' }
+    }
+    return [pscustomobject]@{ProcessId=100; Dpi=$dpi}
+}
+function Register-WmiEvent($Query,$SourceIdentifier) {
+    if ($case -eq 'denied') { throw 'denied' }
+    $state.monitor = $true
+}
+function Unregister-Event($SourceIdentifier) { $state.monitor = $false }
+function Remove-Event($SourceIdentifier) {}
+function Start-Sleep($Milliseconds) {}
+function Start-Process($FilePath,$WindowStyle,[switch]$PassThru) {
+    $control = [pscustomobject]@{Id=200; ExitCode=0}
+    $control | Add-Member ScriptMethod WaitForExit { return $true }
+    return $control
+}
+function Get-Event($SourceIdentifier) {
+    function Emit-Start($id,$parent,$name,$time) {
+        @{SourceEventArgs=@{NewEvent=@{ProcessID=$id;ParentProcessID=$parent;ProcessName=$name;TIME_CREATED=$time}}}
+    }
+    Emit-Start 100 99 'PromptChord.exe' 10
+    Emit-Start 101 100 'old.exe' 9
+    Emit-Start 102 99 'unrelated.exe' 11
+    if ($case -ne 'noControl') { Emit-Start 200 $PID 'hostname.exe' 15 }
+    if ($case -eq 'child') {
+        Emit-Start 103 100 'cmd.exe' 12
+        Emit-Start 104 100 'private.exe' 13
+    }
 }
 function Invoke-PackageWack($FullName, $InstallLocation) {
     if ($InstallLocation -ne 'fixture_dir') { throw 'Unexpected install location' }
@@ -58,7 +86,7 @@ $fixture = [pscustomobject]@{
     PackageFullName='fixture_full'; PackageFamilyName='fixture_family'
     Version='1.0.0.0'; Architecture='X64'; Status='Ok'; InstallLocation='fixture_dir'
 }
-foreach ($case in 'success','existing','partial','blocked','stale','missing','consent','wackerror','stuck','mismatch','earlyexit','unaware','foreign') {
+foreach ($case in 'success','existing','partial','blocked','stale','missing','consent','wackerror','stuck','mismatch','earlyexit','unaware','child','denied','noControl','foreign') {
     $state = @{installed=($case -eq 'existing'); removed=$false; activated=$false; report=''}
     if ($case -eq 'foreign') { $fixture.Publisher = 'CN=Unexpected' }
     $failed = $false
@@ -68,12 +96,17 @@ foreach ($case in 'success','existing','partial','blocked','stale','missing','co
         'stuck' { 'Removal failed' }
         'wackerror' { 'WACK failed' }
         'mismatch' { 'InstalledEXE failed' }
+        { $_ -in 'child','denied','noControl' } { 'ChildVerification failed' }
         { $_ -in 'earlyexit','unaware' } { 'DpiVerification failed' }
         { $_ -in 'existing','partial','foreign' } { 'Installation failed' }
         default { 'Activation failed' }
     }
     if ($failed -ne ($case -ne 'success') -or $state.report -notmatch $stage -or
-        [bool]$state.wack -ne ($case -in 'success','wackerror','stuck','earlyexit','unaware') -or
+        [bool]$state.wack -ne ($case -in 'success','wackerror','stuck','earlyexit','unaware','child','denied','noControl') -or
+        $state.monitor -or $state.report -match 'private.exe' -or
+        ($case -eq 'child' -and $state.report -notmatch 'direct children 2, command shells 1') -or
+        ($case -in 'noControl','denied' -and $state.report -notmatch 'ProcessTrace inconclusive') -or
+        ($case -eq 'wackerror' -and $state.report -notmatch 'ProcessTrace direct children 0') -or
         ($case -eq 'wackerror' -and $state.report -notmatch 'ProcessDPI PerMonitorV2') -or
         ($case -eq 'earlyexit' -and $state.report -notmatch 'ProcessDPI process unavailable') -or
         ($case -eq 'unaware' -and $state.report -notmatch 'ProcessDPI unaware') -or

@@ -98,7 +98,7 @@ jobs:
         shell: powershell
         run: ./tests/test-msix-lifecycle.ps1
 
-      - name: Test sign, install, activate, run WACK and remove the provisional MSIX
+      - name: Test sign, install, monitor packaged CLI children, run WACK and remove the provisional MSIX
         id: sign
         timeout-minutes: 24
         shell: powershell

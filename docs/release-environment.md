@@ -119,3 +119,44 @@ python313.dll and tcl86t.dll. This produced 176 hits across 23 files.
 The matching count is a hypothesis about TEST88 attribution. The remote build
 had 1,661 staged files versus 1,660 locally. Confirm against the next hosted
 report before attributing individual warnings. Keep runtime files intact.
+
+### Phase 8H.2L launch investigation
+
+Run 53149700236 retained four unknown reference types. A local scan of the
+Phase 8H.2J package (2K only changed reporting) found the following evidence.
+
+| Component | Unknown messages | Local observations |
+| --- | ---: | --- |
+| PromptChord.exe | 2 | CreateProcessW import already attributed. Multiple other bare tokens overlap Windows utility names. |
+| python313.dll | 1 | CreateProcessW and CRT system/spawn imports. ShellExecuteW string present. |
+| shell.pyd | 1 | ShellExecuteExW already attributed. Shell COM interface names and short token matches are ambiguous. |
+
+Neither a PE import nor a byte match recovers a discarded WACK target.
+The diagnostic fallback now checks the target phrase against fixed names and
+distinguishes unresolved launch APIs from unresolved blocked targets.
+
+For local tracing, assign a fresh Python test process to a Windows Job Object
+before importing pytest. Read TotalProcesses minus the original process after
+the tests, and count Python audit events for subprocess, system, exec, spawn,
+startfile and browser opens without recording arguments. A separate control
+recorded one deliberate child. The 96-test selection (phase1_phase2, word_undo,
+shutdown, output_safety, real Tk surfaces and privacy setup) recorded zero
+children and zero launch requests. These tests use simulated services and
+mocked browser actions. User-directed settings and website actions can open
+external handlers. Brokered processes outside the job are outside this check.
+Application Control blocked the local frozen CLI with error 4551 before
+startup. Packaged process creation remains unverified by this trace.
+
+### Phase 8H.2M hosted CLI trace
+
+The lifecycle job subscribes to Win32_ProcessStartTrace before AUMID activation
+with --print-config. It matches the returned PID and image, then counts direct
+children from the root start time. The shell subset includes cmd, powershell
+and pwsh. A separate hostname.exe child of the PowerShell runner checks event
+delivery after the CLI exits. Only counts or fixed status labels enter the report.
+Missing or ambiguous events and subscription failures are inconclusive.
+Any detected child or inconclusive result prevents a passing job. The trace
+is recorded before WACK so it survives an unrelated kit failure.
+
+This is a bounded startup observation. Event loss, brokered launches and
+interactive workflows outside the CLI probe remain outside its guarantees.

@@ -8,6 +8,16 @@ import pytest
 from scripts import ci_wack as wack
 
 
+@pytest.mark.parametrize("target,expected", [
+    ('"sc"', "sc (bare)"), ("'FTP.EXE'", "ftp.exe"),
+    ('"private.exe"', "unmapped blocked target"), ('"net.secret"', "unmapped blocked target"),
+])
+def test_blocked_target_requires_specific_context_and_known_name(target, expected):
+    message = wack.ET.Element("MESSAGE")
+    message.text = f"File at private/shell.pyd contains a blocked executable reference to {target}."
+    assert wack.launch_evidence(message) == f"shell.pyd / {expected}"
+
+
 def test_blocked_references_are_counted_per_message_and_sanitized(tmp_path):
     path = tmp_path / "report.xml"
     path.write_text('<REPORT OVERALL_RESULT="WARNING"><TEST NAME="Blocked executables" RESULT="FAIL">'
