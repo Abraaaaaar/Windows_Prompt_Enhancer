@@ -5,7 +5,9 @@ import pytest
 
 from prompt_enhancer import launcher
 from prompt_enhancer.tray import create_main_logo_image
-from scripts.build_exe import VERSION_PATH, build_pyinstaller_command, windows_version_resource
+from scripts.build_exe import (
+    MANIFEST_PATH, VERSION_PATH, build_pyinstaller_command, verify_dpi_manifest, windows_version_resource,
+)
 from scripts.build_msix import APP
 
 
@@ -18,6 +20,34 @@ def test_promptchord_build_names_match():
     assert root.findtext(".//{*}DisplayName") == APP
     assert root.find(".//{*}Application").get("Executable") == APP + ".exe"
     assert root.find(".//{*}VisualElements").get("DisplayName") == APP
+
+
+@pytest.mark.parametrize("onedir", [True, False])
+def test_executable_manifest_keeps_windows_defaults_and_per_monitor_dpi(onedir):
+    cmd = build_pyinstaller_command(onedir=onedir)
+    assert cmd.count("--manifest") == 1
+    assert cmd[cmd.index("--manifest") + 1] == str(MANIFEST_PATH)
+    data = MANIFEST_PATH.read_bytes()
+    verify_dpi_manifest(data)
+    root = ElementTree.fromstring(data)
+    level = root.find(".//{*}requestedExecutionLevel")
+    assert level.attrib == {"level": "asInvoker", "uiAccess": "false"}
+    assert root.findtext(".//{*}longPathAware") == "true"
+    assert root.find(".//{*}assemblyIdentity").get("name") == "Microsoft.Windows.Common-Controls"
+    assert "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" in {
+        entry.get("Id") for entry in root.findall(".//{*}supportedOS")
+    }
+
+
+@pytest.mark.parametrize("before,after", [
+    (b"true/pm", b"false"),
+    (b"PerMonitor", b"System"),
+    (b"2005/WindowsSettings", b"2016/WindowsSettings"),
+    (b"dpiAwareness", b"missing"),
+])
+def test_build_rejects_incorrect_dpi_resource(before, after):
+    with pytest.raises(ValueError, match="Invalid embedded dpi"):
+        verify_dpi_manifest(MANIFEST_PATH.read_bytes().replace(before, after))
 
 
 @pytest.mark.parametrize("onedir", [True, False])

@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional
+from xml.etree import ElementTree as ET
 
 from prompt_enhancer import __version__
 from prompt_enhancer.tray import save_app_ico
@@ -20,6 +21,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENTRY_POINT = PROJECT_ROOT / "scripts" / "entry_point.py"
 ICON_PATH = PROJECT_ROOT / "build" / "app.ico"
 VERSION_PATH = PROJECT_ROOT / "build" / "PromptChord.version.txt"
+MANIFEST_PATH = PROJECT_ROOT / "scripts" / "PromptChord.exe.manifest"
+
+
+def verify_dpi_manifest(data: bytes) -> None:
+    """Check the actual process startup resource, including Windows XML namespaces."""
+    root = ET.fromstring(data)
+    settings = root.find("v3:application/v3:windowsSettings", {"v3": "urn:schemas-microsoft-com:asm.v3"})
+    for year, name, value in (("2005", "dpiAware", "true/pm"), ("2016", "dpiAwareness", "PerMonitor")):
+        tag = f"{{http://schemas.microsoft.com/SMI/{year}/WindowsSettings}}{name}"
+        if settings is None or [item.text for item in settings.findall(tag)] != [value]:
+            raise ValueError(f"Invalid embedded {name} declaration, expected {value}")
 
 
 def windows_version_resource() -> str:
@@ -70,6 +82,8 @@ def build_pyinstaller_command(
         str(icon_path),
         "--version-file",
         str(VERSION_PATH),
+        "--manifest",
+        str(MANIFEST_PATH),
         "--paths",
         str(PROJECT_ROOT / "src"),
         "--specpath",
@@ -130,7 +144,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.onedir
         else PROJECT_ROOT / "dist" / "PromptChord.exe"
     )
-    print(f"\nBuild succeeded: {artifact}")
+    from PyInstaller.utils.win32.winmanifest import read_manifest_from_executable
+
+    verify_dpi_manifest(read_manifest_from_executable(str(artifact)))
+    print(f"\nBuild succeeded with per-monitor DPI awareness: {artifact}")
     return 0
 
 
