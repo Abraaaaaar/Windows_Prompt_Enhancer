@@ -53,8 +53,18 @@ def render_manifest(version: str, identity: dict[str, str] | None = None) -> str
     return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode("utf-8")
 
 
+def _system_runtime_files(directory, names):
+    # The MSIX targets Windows 10 build 19041+. PyInstaller may collect a
+    # downlevel UCRT redistributable from an unrelated directory on PATH.
+    # Keep VC runtime libraries and every application-specific dependency.
+    if Path(directory) != ROOT / "dist" / APP / "_internal":
+        return []
+    return [name for name in names if re.fullmatch(
+        r"ucrtbase\.dll|api-ms-win-(?:core|crt)-[a-z0-9-]+-l\d+-\d+-\d+\.dll", name, re.I)]
+
+
 def stage(folder: Path, manifest: str) -> None:
-    shutil.copytree(ROOT / "dist" / APP, folder)
+    shutil.copytree(ROOT / "dist" / APP, folder, ignore=_system_runtime_files)
     if not (folder / f"{APP}.exe").is_file():
         raise FileNotFoundError("Run scripts/build_exe.py --onedir first")
     assets = folder / "Assets"

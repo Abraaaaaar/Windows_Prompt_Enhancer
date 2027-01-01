@@ -102,14 +102,39 @@ def dpi_message(node, number):
     return f"DPI message {number}: " + (", ".join(clues) or "unrecognized wording")
 
 
-def message_details(test, *, dpi=False):
+def launch_evidence(message):
+    """Associate known components and references only within a single TEST88 message."""
+    text = " ".join([*message.itertext(), *(v for n in message.iter() for v in n.attrib.values())]).lower()
+    components = ("PromptChord.exe", "python313.dll", "tcl86t.dll", "ucrtbase.dll",
+                  "win32api.pyd", "win32process.pyd", "shell.pyd")
+    references = ("CreateProcessW", "CreateProcessAsUserW", "ShellExecuteW", "ShellExecuteExW",
+                  "WinExec", "_wsystem", "_wspawnv", "_wspawnve", "cmd.exe", "powershell.exe",
+                  "reg.exe", "wscript.exe", "cscript.exe", "rundll32.exe", "mshta.exe",
+                  "regsvr32.exe", "msiexec.exe", "taskkill.exe")
+    # WACK can report the same command with or without its executable suffix.
+    def mentioned(label):
+        pattern = re.escape(label.lower())
+        if label in references and label.endswith(".exe"):
+            pattern = re.escape(label[:-4]) + r"(?:\.exe)?"
+        return re.search(r"(?<![\w.])" + pattern + r"(?!\w)", text)
+
+    def labels(options):
+        return "+".join(label for label in options if mentioned(label)) or "unknown"
+
+    return f"{labels(components)} / {labels(references)}"
+
+
+def message_details(test, *, dpi=False, blocked=False):
     matches, codes = set(), set()
+    launch_counts = Counter()
     diagnostics = []
     messages = 0
     for element in test.iter():
         tag = local_name(element.tag)
         if tag == "MESSAGE":
             messages += 1
+            if blocked and messages <= 100:
+                launch_counts[launch_evidence(element)] += 1
             if dpi and messages <= 6:
                 diagnostics.append(dpi_message(element, messages))
         if tag in {"MESSAGE", "ERROR", "WARNING", "TEXT", "DETAIL", "DESCRIPTION_TEXT"}:
@@ -126,6 +151,10 @@ def message_details(test, *, dpi=False):
                     codes.add(f"0x{code[2:]}")
     if dpi and messages > len(diagnostics):
         diagnostics.append("additional DPI messages omitted")
+    if blocked:
+        diagnostics.extend(f"{pair} x{count}" for pair, count in launch_counts.most_common(20))
+        if len(launch_counts) > 20 or messages > 100:
+            diagnostics.append("additional launch messages omitted")
     return [f"messages {messages}", *sorted(matches), *sorted(codes), *diagnostics]
 
 
@@ -148,7 +177,8 @@ def finding(test, group, ordinal, result):
     optional = field(test, "OPTIONAL")
     parts.append({"TRUE": "optional", "FALSE": "required", "1": "optional",
                   "0": "required"}.get(optional, "requirement status unknown"))
-    return " | ".join([*parts, *message_details(test, dpi=label == "DPI awareness validation")])
+    details = message_details(test, dpi=label == "DPI awareness validation", blocked=label == "Blocked executables")
+    return " | ".join([*parts, *details])
 
 
 def summarize(path, exit_code):

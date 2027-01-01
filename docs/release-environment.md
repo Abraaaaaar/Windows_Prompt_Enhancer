@@ -74,3 +74,23 @@ that activation-context query even though ordinary reads succeeded. This probe
 cannot establish which API failed inside WACK. If TEST92 reports a processing
 failure, preserve that finding separately from its final awareness label.
 Neither probe overrides a WACK warning or failure.
+
+## Blocked executables (TEST88)
+
+The local PyInstaller analysis table showed that an unrelated tool directory
+on PATH supplied a downlevel UCRT bundle. Its ucrtbase.dll imports CreateProcessW
+and contains a cmd.exe string. MSIX staging omits that DLL and the accompanying
+Windows core and CRT API-set forwarders from the top-level _internal directory.
+The package's minimum Windows build is 19041 and uses the
+[system Universal CRT](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment).
+The standalone build is unchanged. Check the installed package on Windows
+after changing dependencies or the minimum OS version.
+
+The local PE import scan also found CreateProcessW in the PyInstaller EXE,
+python313.dll, tcl86t.dll and win32process.pyd, plus ShellExecute variants in
+win32api.pyd and shell.pyd. Tcl also contains a cmd.exe string. A static
+reference alone cannot establish whether a process launched. Retain these
+required components. PromptChord uses OS associations for opening its settings
+file and links. Review the sanitized component/reference pairs from TEST88
+against the actual runner build before attributing any remaining findings.
+The local runtime file count and WACK message count are independent.

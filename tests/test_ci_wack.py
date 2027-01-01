@@ -8,6 +8,20 @@ import pytest
 from scripts import ci_wack as wack
 
 
+def test_blocked_references_are_counted_per_message_and_sanitized(tmp_path):
+    path = tmp_path / "report.xml"
+    path.write_text('<REPORT OVERALL_RESULT="WARNING"><TEST NAME="Blocked executables" RESULT="FAIL">'
+                    '<MESSAGE>private/path/PromptChord.exe CreateProcessW</MESSAGE>'
+                    '<MESSAGE TEXT="private/path/tcl86t.dll cmd.exe"/>'
+                    '<MESSAGE>tcl86t.dll "cmd"</MESSAGE>'
+                    '<MESSAGE>private.pyd unknown.exe</MESSAGE></TEST></REPORT>')
+    passed, lines = wack.summarize(path, 0)
+    assert not passed and "private" not in str(lines)
+    assert "PromptChord.exe / CreateProcessW x1" in lines[-1]
+    assert "tcl86t.dll / cmd.exe x2" in lines[-1]
+    assert "unknown / unknown x1" in lines[-1]
+
+
 @pytest.mark.parametrize("message", ["File private could not be processed",
                                      "Could not process the binary private"])
 def test_dpi_processing_warning_is_not_lost(tmp_path, message):
